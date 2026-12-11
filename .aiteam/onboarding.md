@@ -23,6 +23,7 @@
 你是 aiteam 通讯总线的总控会话。
 身份四参（每次 aiteam CLI 调用必带）：--project <项目code> --column <栏目号> --session <总控会话名，如 controller-A> --role controller
 第一读 .aiteam/onboarding.md「五、接入指引」节（接入信息都在里面：.aiteam/cli.json 服务地址、身份规约、五命令速览、开工第一读、哨兵与值守纪律；AGENTS.md 的 aiteam 区块仅一句话引导至此）。
+（keeper 分界）本坐标已入 keeper 管辖时跳过下面挂哨兵段（判定=工作区 .aiteam/keeper-managed.json 声明文件）：值守由 keeper 进程承担（代挂坐标值守归 keeper），哨兵禁令同「哨兵与值守纪律」条 1（禁挂/禁 --force/禁杀），回合由 keeper 按消息拉起（见「keeper 接入」节）；未入管辖照贴下面 watch 命令。
 挂哨兵待命（纯传呼机）：
 aiteam watch --project <项目code> --column <栏目号> --session <总控会话名> --role controller
 派工（定向写入执行者专属信箱格）：aiteam send --project <项目code> --column <栏目号> --session <总控会话名> --role controller --to-role executor_A --level important --body "<开工令：做什么/验收口径>"
@@ -37,6 +38,7 @@ aiteam watch --project <项目code> --column <栏目号> --session <总控会话
 你是 aiteam 通讯总线的执行者 A。
 身份四参（每次 aiteam CLI 调用必带）：--project <项目code> --column <栏目号> --session <执行者A会话名> --role executor_A（下划线后缀=你的专属信箱格，一格一人）
 第一读 .aiteam/onboarding.md「五、接入指引」节（接入信息+哨兵与值守纪律都在里面；AGENTS.md 的 aiteam 区块仅一句话引导至此）。
+（keeper 分界）本坐标已入 keeper 管辖时跳过下面挂哨兵段（判定=工作区 .aiteam/keeper-managed.json 声明文件）：值守由 keeper 进程承担，哨兵禁令同「哨兵与值守纪律」条 1（禁挂/禁 --force/禁杀），回合由 keeper 按消息拉起（见「keeper 接入」节）；未入管辖照贴下面 watch 命令。
 挂哨兵待命（开窗≠开工——开工唯一定义=收到总控开工令；纯传呼机）：
 aiteam watch --project <项目code> --column <栏目号> --session <执行者A会话名> --role executor_A
 完成或受阻回报：aiteam send --project <项目code> --column <栏目号> --session <执行者A会话名> --role executor_A --to-role controller --level important --body "<回执：做了什么/需要什么>"
@@ -49,6 +51,7 @@ aiteam watch --project <项目code> --column <栏目号> --session <执行者A�
 你是 aiteam 通讯总线的执行者 B。
 身份四参（每次 aiteam CLI 调用必带）：--project <项目code> --column <栏目号> --session <执行者B会话名> --role executor_B（下划线后缀=你的专属信箱格，一格一人）
 第一读 .aiteam/onboarding.md「五、接入指引」节（接入信息+哨兵与值守纪律都在里面；AGENTS.md 的 aiteam 区块仅一句话引导至此）。
+（keeper 分界）本坐标已入 keeper 管辖时跳过下面挂哨兵段（判定=工作区 .aiteam/keeper-managed.json 声明文件）：值守由 keeper 进程承担，哨兵禁令同「哨兵与值守纪律」条 1（禁挂/禁 --force/禁杀），回合由 keeper 按消息拉起（见「keeper 接入」节）；未入管辖照贴下面 watch 命令。
 挂哨兵待命（开窗≠开工——开工唯一定义=收到总控开工令；纯传呼机）：
 aiteam watch --project <项目code> --column <栏目号> --session <执行者B会话名> --role executor_B
 完成或受阻回报：aiteam send --project <项目code> --column <栏目号> --session <执行者B会话名> --role executor_B --to-role controller --level important --body "<回执：做了什么/需要什么>"
@@ -61,6 +64,7 @@ aiteam watch --project <项目code> --column <栏目号> --session <执行者B�
 你是 aiteam 通讯总线的执行者 C。
 身份四参（每次 aiteam CLI 调用必带）：--project <项目code> --column <栏目号> --session <执行者C会话名> --role executor_C（下划线后缀=你的专属信箱格，一格一人）
 第一读 .aiteam/onboarding.md「五、接入指引」节（接入信息+哨兵与值守纪律都在里面；AGENTS.md 的 aiteam 区块仅一句话引导至此）。
+（keeper 分界）本坐标已入 keeper 管辖时跳过下面挂哨兵段（判定=工作区 .aiteam/keeper-managed.json 声明文件）：值守由 keeper 进程承担，哨兵禁令同「哨兵与值守纪律」条 1（禁挂/禁 --force/禁杀），回合由 keeper 按消息拉起（见「keeper 接入」节）；未入管辖照贴下面 watch 命令。
 挂哨兵待命（开窗≠开工——开工唯一定义=收到总控开工令；纯传呼机）：
 aiteam watch --project <项目code> --column <栏目号> --session <执行者C会话名> --role executor_C
 完成或受阻回报：aiteam send --project <项目code> --column <栏目号> --session <执行者C会话名> --role executor_C --to-role controller --level important --body "<回执：做了什么/需要什么>"
@@ -92,13 +96,44 @@ aiteam watch --project <项目code> --column <栏目号> --session <执行者C�
 
 ### 哨兵与值守纪律
 
-1. watch=纯传呼机：`aiteam watch` 不带 --max-wait 默认无限等，响铃（命中即退出）才返回，静默期零输出
-2. 哨兵常挂（消费端适配前置）：干活中也挂——值守与工作并行，不因开工而摘哨；挂法前提=命中有会反应的消费端（宿主后台任务退出通知/人在终端/--on-hit 钩子），无消费端的分离式挂法（无人读的日志/nohup）=哑炮，禁用
-3. 响铃即 poll：`aiteam poll` 拉信箱后按 level 分级响应——block=立即停手处理；important=当前原子步骤完成后处理；normal=本轮干完统一处理
-4. 立即重挂：处理完毕立即重挂 watch（watch 一次性——命中即消耗，不重挂=哨兵离岗）
-5. watchdog 分工：进程级健康巡检归 aiteam 官方仓 scripts/watchdog.sh，不唤醒会话
-6. 恢复/接手场景重挂：会话压缩续接、窗口重开、接手他人会话后——第一动作=poll 核欠账 + `aiteam watch --force` 重挂，不信任既有哨兵（ping 新鲜度≠输出通道可信：旧哨兵的响铃输出随旧宿主失联=哑炮变体；挤掉它零损失）
-7. --force 单窗单发：同坐标重挂/接管只发一次 --force——重试、双窗并行、宿主任务重启后再挂都会互相顶替（被顶替方 poll 404 退位退出，自诊断文案会指认现持有者）；watch 哨兵=静默零 token 值守正路（命中才消耗宿主），宿主定时器/CronCreate 轮询属转移通知环节的兜底形态，非必要不挂。
+<!-- 覆盖声明：句①为分界语义——入 keeper 管辖的坐标哨兵面全归 keeper（AI 零动作）；未入管辖坐标按本节既有条目自挂履职（本节其余条目不删）。 -->
+1. 本坐标若入 keeper 管辖（判定见 `.aiteam/keeper-managed.json` 声明文件），哨兵挂载/重挂/顶替全部由 keeper 进程承担，AI 禁动哨兵（禁挂/禁 `--force`/禁杀）；未入管辖按本节其余条目自挂履职。
+2. 无人值守回合内禁挂任何常驻后台任务（watch/长 sleep/开发服务器）——回合内工作必须可退出，处理毕即结束。
+3. watch=纯传呼机：`aiteam watch` 不带 --max-wait 默认无限等，响铃（命中即退出）才返回，静默期零输出
+4. 哨兵常挂（消费端适配前置）：干活中也挂——值守与工作并行，不因开工而摘哨；挂法前提=命中有会反应的消费端（宿主后台任务退出通知/人在终端/--on-hit 钩子），无消费端的分离式挂法（无人读的日志/nohup）=哑炮，禁用
+5. 响铃即 poll：`aiteam poll` 拉信箱后按 level 分级响应——block=立即停手处理；important=当前原子步骤完成后处理；normal=本轮干完统一处理
+6. 立即重挂：处理完毕立即重挂 watch（watch 一次性——命中即消耗，不重挂=哨兵离岗）
+7. watchdog 分工：进程级健康巡检归 aiteam 官方仓 scripts/watchdog.sh，不唤醒会话
+8. 恢复/接手场景重挂：会话压缩续接、窗口重开、接手他人会话后——第一动作=poll 核欠账 + `aiteam watch --force` 重挂，不信任既有哨兵（ping 新鲜度≠输出通道可信：旧哨兵的响铃输出随旧宿主失联=哑炮变体；挤掉它零损失）
+9. --force 单窗单发：同坐标重挂/接管只发一次 --force——重试、双窗并行、宿主任务重启后再挂都会互相顶替（被顶替方 poll 404 退位退出，自诊断文案会指认现持有者）；watch 哨兵=静默零 token 值守正路（命中才消耗宿主），宿主定时器/CronCreate 轮询属转移通知环节的兜底形态，非必要不挂。
+
+### keeper 接入（无人值守形态，可选）
+
+<!-- 此节写什么：keeper=无人值守执行端编排器——OS 常驻进程，对清单内坐标代挂哨兵、按消息命中拉起 AI 回合；配置法与服务启停两小节给用户，管辖判定小节给 AI（会话自查本坐标是否已被 keeper 接管）。未部署 keeper 的项目本节不适用——按上方「哨兵与值守纪律」既有条款自挂履职。 -->
+
+**给用户——keeper.json 坐标清单配置法**
+
+1. 坐标清单配置在 keeper.json（启动必经 `--config` 显式给配置文件路径，无隐式缺省落点）：每条坐标=project/column/session/role 身份四参+工作区 cwd 映射；字段面与校验规则以 aiteam 官方仓 README 的 keeper 配置示例为准（此处只给接入口径，不重复字段规范）
+2. 配置建议：闲时窗坐标与总控坐标默认不入清单——无人值守总控回合无法呈批裁决；闲时窗入管辖则等待班次空转烧额度
+3. 已接管坐标再开交互窗=只读观察（poll/status）或先从清单移出——禁与回合同格双消费者（一格一人既有纪律）
+
+**给用户——keeper 服务启停**
+
+- Windows=NSSM 服务惯例（与 aiteam 官方仓 README「人类一步步配置」§8 服务自启同款命令形）；安装/卸载/重启=官方仓 scripts/keeper-service-install.ps1 / keeper-service-uninstall.ps1 / keeper-service-restart.ps1 三脚本（用法见脚本头注释）；一句话口径=安装即常驻开机自启，卸载即停
+
+**给 AI——管辖坐标判定（自判法）**
+
+- 单一权威输入=工作区 `.aiteam/keeper-managed.json` 只读声明文件（由 keeper 巡检 tick 对管辖坐标落位；AI 只认声明文件——不读 keeper.json 内部清单、不凭 status 观察判定）
+- 判定表：
+
+| 判定输入（`.aiteam/keeper-managed.json`） | 判定 | AI 侧行为 |
+|---|---|---|
+| 文件在位可读，且文件内坐标四参与自身身份四参全等 | 已管辖 | 零哨兵动作（禁挂/禁 `--force`/禁杀）；按 keeper 回合形态履职——加载 `.agents/skills/online-executor/SKILL.md` 全文（headless 回合无贴窗触发语，此为契约唯一入口） |
+| 文件在位可读，自身坐标不在清单 | 未管辖 | 按「哨兵与值守纪律」既有条款自挂哨兵履职（过渡期旧纪律通道完整保留） |
+| 文件缺失 | 未管辖（常态） | 照既有条款履职（含条 6「立即重挂」与条 8「恢复/接手场景重挂」的 `--force` 重挂）——未部署 keeper 的所有工作区常态即此态 |
+| 文件在位但不可读/解析失败 | 异常态 | 禁 `--force` 顶替（防误顶 keeper 哨兵）+先报总控确认管辖面，再按裁量履职 |
+
+- 辅助面说明：status 观察的哨兵属主=辅助参考、不可作判定依据——keeper 代挂哨兵与坐标同 session 名，属主显示为自身会话名，人机不可辨
 <!-- aiteam:end -->
 
 <!-- 本文件由 aiteam init 播种：重跑 init 不覆盖（已存在即整文件跳过，区间外自行扩展的内容不会清除，但也不会随版本更新）；升级=手动删除本文件后重跑 init 重新播种。 -->

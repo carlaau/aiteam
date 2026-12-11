@@ -20,6 +20,7 @@ internal/store/      SQLite 存储层（schema.sql embed）
 internal/cli/        CLI 命令族（send/poll/ack/status/watch/init/progress...）
 internal/client/     HTTP 客户端封装
 internal/config/     配置加载（aiteam-config.json）
+internal/keeper/     keeper 无人值守执行端编排器（配置面+常驻主环+哨兵代挂+命中拉起 AI 回合+巡检自愈）
 internal/mirror/     send 镜像审计双写
 internal/types/      请求/响应结构体
 internal/assets/     embed 发布资产（web 看板静态源+方法论技能包）

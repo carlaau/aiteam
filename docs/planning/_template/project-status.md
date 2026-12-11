@@ -12,7 +12,7 @@
 
 <!-- 此节写什么：当前阶段唯一允许推进的动作清单——在跑的批次/各执行者窗口状态/spec 产出进度；每条一行事实（谁在干什么、下一步等什么触发），是派工与开工的唯一权威依据。 -->
 
-- **S4 批次开发·多执行者并行（编排 {{ORCHESTRATION_VERSION}}）**：{{OWNER_A}} 在跑 {{BATCH_N}}；{{OWNER_B}}/{{OWNER_C}}/{{OWNER_D}}（D=并行组扩位示例，无专属变体段——复制任一执行者变体扩位）由用户开窗贴 [onboarding.md](onboarding.md) 对应变体后挂哨兵待命；后续批 spec/plan 提前连产中。
+- **S4 批次开发·多执行者并行（编排 {{ORCHESTRATION_VERSION}}）**：{{OWNER_A}} 在跑 {{BATCH_N}}；{{OWNER_B}}/{{OWNER_C}}/{{OWNER_D}}（D=并行组扩位示例，无专属变体段——复制任一执行者变体扩位）由用户开窗贴 [onboarding.md](onboarding.md) 对应变体后挂哨兵待命（keeper 分界：已入 keeper 管辖的坐标值守由 keeper 承担——挂哨兵待命形态仅未管辖坐标，判定=工作区 .aiteam/keeper-managed.json 声明文件）；后续批 spec/plan 提前连产中。
 - 已完成阶段：{{DONE_STAGES}}；批次表与合并序号制见 [development-task.md](development-task.md) §4。
 - **执行者启动指令**：不内联于本文件——统一收口在 [onboarding.md](onboarding.md)，用户复制对应身份变体全文贴给新窗口（总控变体/执行者 A/B/C 变体，更多执行者复制扩位）。
 
@@ -29,4 +29,4 @@
 
 <!-- 此节写什么：上下文压缩/会话重开后的恢复路径——固定读档顺序三步，让任何新会话 30 秒内接上现场；保持三步以内，步骤指向的文档必须真实存在。 -->
 
-1. 读本文档（角色+当前态）→ 2. 读 `docs/planning/development-task.md` §6 检查点恢复现场 → 3. 总控续作调度 / 执行者按 [onboarding.md](onboarding.md) 挂哨兵等开工令。
+1. 读本文档（角色+当前态）→ 2. 读 `docs/planning/development-task.md` §6 检查点恢复现场 → 3. 总控续作调度 / 执行者按 [onboarding.md](onboarding.md) 挂哨兵等开工令（keeper 分界：已入 keeper 管辖的坐标回合由 keeper 按消息拉起——挂哨兵等开工令形态仅未管辖坐标，判定=工作区 .aiteam/keeper-managed.json 声明文件）。

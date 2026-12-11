@@ -10,6 +10,9 @@
 #
 # 退出清理：source 即挂 EXIT/INT/TERM trap（ait_cleanup）——任何退出路径无残留
 # 进程/临时目录；宿主如需自定义 trap，须在其清理逻辑中调用 ait_cleanup。
+# 清场可见化（v0.5-b3 审查 P2-7⑥）：临时目录删除失败不再只 WARN——计 FAIL
+# （fail 计数+stderr 明细；主流程内调用经 summary 生效退出码，trap 兜底路径
+# 在 summary 之后触发时为可见化留痕，不改写既有退出码）。
 #
 # 环境变量：
 #   AITEAM_BIN     被测二进制路径覆盖（默认当前平台 go build ./cmd/aiteam 产物，构建一次缓存复用）
@@ -193,7 +196,7 @@ stop_server() {
   fi
   AIT_PID=""
   if [ -n "$AIT_TMPDIR" ]; then
-    rm -rf "$AIT_TMPDIR" 2>/dev/null || echo "WARN: 临时目录删除失败 $AIT_TMPDIR" >&2
+    rm -rf "$AIT_TMPDIR" 2>/dev/null || fail "临时目录删除失败（清场失败——配置/密钥残留风险）: $AIT_TMPDIR"
     AIT_TMPDIR=""
   fi
   AIT_URL=""
@@ -207,7 +210,7 @@ ait_cleanup() {
   stop_server
   local pid dir
   for pid in "${AIT_ALL_PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
-  for dir in "${AIT_ALL_TMPDIRS[@]}"; do rm -rf "$dir" 2>/dev/null || true; done
+  for dir in "${AIT_ALL_TMPDIRS[@]}"; do rm -rf "$dir" 2>/dev/null || fail "临时目录删除失败（trap 清场失败——配置/密钥残留风险）: $dir"; done
   [ -n "$AIT_WORKDIR" ] && rm -rf "$AIT_WORKDIR" 2>/dev/null || true
   AIT_WORKDIR=""
   AIT_ALL_PIDS=()   # 清追杀表：EXIT trap 二次触发（显式调 cleanup 后退出）时空转幂等

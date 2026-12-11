@@ -70,6 +70,9 @@ func main() {
 	case "watch":
 		// 哨兵值守 <信箱轮询>（B3 范围）：注册→轮询→命中/收尾注销
 		os.Exit(cli.RunWatch(os.Args[2:]))
+	case "keeper":
+		// 哨兵保活代理常驻主环（b1 范围）：巡检代挂+单实例锁+优雅停机
+		os.Exit(cli.RunKeeper(os.Args[2:]))
 	case "status":
 		// §4.2 观测命令（B3 范围）：单栏目四项（缺省）/全局一行式（--global）
 		os.Exit(cli.RunStatus(os.Args[2:]))
@@ -147,6 +150,7 @@ func usage() {
   window    时间窗组 <set|list|now>（B4 范围）
   watch     哨兵值守 <信箱轮询>（B3 范围）
   status    状态观测 <单栏目|global>（B3 范围）
+  keeper    哨兵保活代理 --config <路径>（b1 范围）
 `)
 	os.Exit(2)
 }

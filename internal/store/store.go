@@ -49,6 +49,36 @@ var migrations = []migration{
   reason              TEXT    NOT NULL DEFAULT '',
   created_at          TEXT    NOT NULL
 )`},
+	// v0.5-b1 keeper 回合登记表（b1-spec R2/AC2，M-44）：单表五态 queued/running/
+	// done/failed/skipped（终态不可逆），幂等键=坐标四参+event_seq（UNIQUE 承载，
+	// 重复登记拒）。表 DDL 单源在本迁移（IF NOT EXISTS 幂等），不入 schema.sql——
+	// 沿用 v4 条目论证：发布后整表增补改 v1 冻结基线只会让存量库（永不重跑 v1）
+	// 缺表。CRUD 见 keeper_runs.go。
+	{5, `CREATE TABLE IF NOT EXISTS keeper_runs (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  project        TEXT    NOT NULL,
+  column_code    TEXT    NOT NULL,
+  session        TEXT    NOT NULL,
+  role           TEXT    NOT NULL,
+  event_seq      INTEGER NOT NULL,
+  state          TEXT    NOT NULL DEFAULT 'queued',
+  skipped_reason TEXT    NOT NULL DEFAULT '',
+  fail_reason    TEXT    NOT NULL DEFAULT '',
+  cli_session_id TEXT    NOT NULL DEFAULT '',
+  pid            INTEGER NOT NULL DEFAULT 0,
+  stdout         TEXT    NOT NULL DEFAULT '',
+  stderr         TEXT    NOT NULL DEFAULT '',
+  message_seqs   TEXT    NOT NULL DEFAULT '[]',
+  truncated      INTEGER NOT NULL DEFAULT 0,
+  queued_at      TEXT    NOT NULL,
+  started_at     TEXT    NOT NULL DEFAULT '',
+  finished_at    TEXT    NOT NULL DEFAULT '',
+  baseline_seq   INTEGER,
+  CHECK (state IN ('queued','running','done','failed','skipped')),
+  CHECK (state != 'skipped' OR skipped_reason IN ('recalled','baseline','consumed','ratelimit')),
+  CHECK (state != 'failed' OR fail_reason != ''),
+  UNIQUE (project, column_code, session, role, event_seq)
+)`},
 }
 
 // SchemaVersion 当前 schema 最新版本号（=migrations 末条 version，版本连续 1..N）。

@@ -14,12 +14,14 @@ import (
 
 // wantTables §3.2 十一表清单（TestMigrateCreatesAll / TestReopenIdempotent 逐名断言）；
 // 第 11 表 progress_reports 系 d722b93 全局变更窗（FR23 进度上报）增补；
-// 第 12 表 recalled_messages 系 v0.4-b5 撤回墓碑（M-36，迁移 v4 增补）。
+// 第 12 表 recalled_messages 系 v0.4-b5 撤回墓碑（M-36，迁移 v4 增补）；
+// 第 13 表 keeper_runs 系 v0.5-b1 keeper 回合登记表（M-44，迁移 v5 增补）。
 var wantTables = []string{
 	"projects", "columns", "sessions", "sentinels", "messages",
 	"message_receipts", "ack_positions", "resources", "stage_windows", "audit_log",
 	"progress_reports",
 	"recalled_messages",
+	"keeper_runs",
 }
 
 // wantTriggers §3.3 append-only 触发器清单。
