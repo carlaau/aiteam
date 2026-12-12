@@ -554,7 +554,8 @@ fi
 
 # ---- keeper 启动工具（stdout=「msys_pid native_pid」；native pid 取自
 # aiteam-keeper.lock 持有者摘要——每次取锁必覆写=当前实例权威面；不取
-# keeper-managed.json：其「已在位不覆写」语义在重启场景给陈旧 pid。
+# keeper-managed.json：其声明虽已数组化（v0.5-b4 起每 tick 全量重写、pid 随
+# 行刷新），但落位是巡检侧尽力锚——锁摘要恒为当前持锁实例，优先级不动。
 # tail -c +2：跳过字节 0（锁字节——keeper 存活期持 Windows 强制排他锁，读该
 # 字节撞 ERROR_LOCK_VIOLATION 整读全灭；摘要区自字节 1 起，绕开锁区直读）。
 # 注：$() 子 shell 内不能改父 AIT_ALL_PIDS——msys pid 由调用方解析后入追杀表。
@@ -604,10 +605,10 @@ else
 fi
 grep -q "启动回收" "$KLOG" && pass "启动回收链已执行（keeper.log 含启动回收行）" || fail "keeper.log 无启动回收行"
 grep -q "keeper 主环启动" "$KLOG" || fail "keeper.log 无主环启动行"
-if grep -q '"project"' "$WS/.aiteam/keeper-managed.json" 2>/dev/null; then
-  pass "keeper-managed.json 落位工作区（R7.2 句①判定面）且 keeper_pid=$KEEPER_PID"
+if [ "$(head -c 1 "$WS/.aiteam/keeper-managed.json" 2>/dev/null)" = "[" ] && grep -q '"project"' "$WS/.aiteam/keeper-managed.json" 2>/dev/null; then
+  pass "keeper-managed.json 数组声明落位工作区（R7.2 句①判定面，v0.5-b4 数组化）且 keeper_pid=$KEEPER_PID"
 else
-  fail "keeper-managed.json 未落位"
+  fail "keeper-managed.json 未落位或非数组形态"
 fi
 wait_first_sentinel_poll "$T_K1" 30 || fail "子哨兵首 poll 未落访问日志（30s）"
 
@@ -847,7 +848,9 @@ if [ -n "$RET_LINE" ] && echo "$RET_LINE" | grep -q "退让不反击" && echo "$
 else
   fail "keeper 退让留痕缺失或文案不符（got: ${RET_LINE:-无}）"
 fi
-if ! win_alive "$W1_PID" 2>/dev/null; then
+# 退位时序=顶替后 W1 下一轮 poll 撞 404 才自退（poll 空轮间隔=服务端回显
+# interval_sec，十秒级）——等待窗须覆盖完整 poll 周期+进程清理，60s 两周期稳。
+if wait_native_gone "$W1_PID" 60 2>/dev/null; then
   pass "keeper 子哨兵 W1 已退位消亡（pid=$W1_PID）"
 else
   fail "W1 未退出（pid=$W1_PID 仍活）"

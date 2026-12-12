@@ -716,3 +716,82 @@ func TestValidateAgainstServer_UserAgent(t *testing.T) {
 		}
 	}
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// v0.5-b4 T6：坐标级 CommandTemplateOverride（role 分流模板）——解析校验面。
+// ─────────────────────────────────────────────────────────────────────────────
+
+// TestValidateConfigTargetOverride T6 解析校验面：override 非空时占位符契约与
+// 首 token 可定位性同主模板口径逐坐标校验（诊断字段 targets[i].
+// command_template_override）；缺席=零校验负担（回落主模板）；Load 面透传。
+func TestValidateConfigTargetOverride(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil || strings.ContainsAny(bin, " \t\n\r") {
+		t.Skipf("测试进程可执行路径不可用或含空白: %q err=%v", bin, err)
+	}
+	goodOverride := bin + " relay -p {{MESSAGE}} --cwd {{CWD}} --file {{PROMPT_FILE}}"
+
+	cases := []struct {
+		name    string
+		mutate  func(c *KeeperConfig)
+		wantErr []string
+	}{
+		{"override 合法通过", func(c *KeeperConfig) {
+			c.Targets[0].CommandTemplateOverride = goodOverride
+		}, nil},
+		{"override 缺必需占位符", func(c *KeeperConfig) {
+			c.Targets[0].CommandTemplateOverride = bin + " relay --cwd {{CWD}} --file {{PROMPT_FILE}}"
+		}, []string{"targets[0].command_template_override", "缺少必需占位符", "{{MESSAGE}}"}},
+		{"override 未知占位符", func(c *KeeperConfig) {
+			c.Targets[0].CommandTemplateOverride = bin + " relay {{FOO}} -p {{MESSAGE}} --cwd {{CWD}} --file {{PROMPT_FILE}}"
+		}, []string{"targets[0].command_template_override", "未知占位符 {{FOO}}"}},
+		{"override 未闭合花括号", func(c *KeeperConfig) {
+			c.Targets[0].CommandTemplateOverride = bin + " relay -p {{MESSAGE}} --cwd {{CWD}} --file {{PROMPT_FILE}} tail {{"
+		}, []string{"targets[0].command_template_override", "未闭合"}},
+		{"override 首 token 不可定位", func(c *KeeperConfig) {
+			c.Targets[0].CommandTemplateOverride = "no-such-keeper-relay-xyz -p {{MESSAGE}} --cwd {{CWD}} --file {{PROMPT_FILE}}"
+		}, []string{"targets[0].command_template_override", "不可定位"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := validConfig(t)
+			tc.mutate(c)
+			err := ValidateConfig(c)
+			if tc.wantErr == nil {
+				if err != nil {
+					t.Fatalf("应合法，got: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("应校验失败（override 笔误静默放行=命中期才 failed）")
+			}
+			for _, sub := range tc.wantErr {
+				if !strings.Contains(err.Error(), sub) {
+					t.Fatalf("诊断缺 %q，got: %v", sub, err)
+				}
+			}
+		})
+	}
+
+	// Load 面：keeper.json 的 command_template_override 透传进 KeeperTarget。
+	dir := t.TempDir()
+	p := writeConfigFile(t, fmt.Sprintf(`{
+  "targets": [
+    {"project": "p", "column": "c", "session": "s", "role": "controller", "cwd": %q,
+     "command_template_override": "relay-bin -p {{MESSAGE}} --cwd {{CWD}} --file {{PROMPT_FILE}}"}
+  ],
+  "db_path": %q, "server": "http://127.0.0.1:19001", "token": "t",
+  "command_template": "main-bin -p {{MESSAGE}} --cwd {{CWD}} --file {{PROMPT_FILE}}"
+}`, dir, tempFile(t, "db.sqlite")))
+	cfg, err := LoadKeeperConfig(p)
+	if err != nil {
+		t.Fatalf("加载配置失败: %v", err)
+	}
+	if got := cfg.Targets[0].CommandTemplateOverride; got != "relay-bin -p {{MESSAGE}} --cwd {{CWD}} --file {{PROMPT_FILE}}" {
+		t.Fatalf("command_template_override 未透传，got %q", got)
+	}
+	if cfg.CommandTemplate != "main-bin -p {{MESSAGE}} --cwd {{CWD}} --file {{PROMPT_FILE}}" {
+		t.Fatalf("主模板被误改: %q", cfg.CommandTemplate)
+	}
+}

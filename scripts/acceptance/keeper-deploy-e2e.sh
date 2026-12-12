@@ -558,10 +558,10 @@ else
   fail "keeper 锁文件缺失"
 fi
 grep -q "keeper 主环启动" "$KLOG" || fail "keeper.log 无主环启动行"
-if grep -q '"project"' "$WS/.aiteam/keeper-managed.json" 2>/dev/null; then
-  pass "keeper-managed.json 落位演练工作区（管辖声明面）且 keeper_pid=$KEEPER_PID"
+if [ "$(head -c 1 "$WS/.aiteam/keeper-managed.json" 2>/dev/null)" = "[" ] && grep -q '"project"' "$WS/.aiteam/keeper-managed.json" 2>/dev/null; then
+  pass "keeper-managed.json 数组声明落位演练工作区（管辖声明面，v0.5-b4 数组化）且 keeper_pid=$KEEPER_PID"
 else
-  fail "keeper-managed.json 未落位"
+  fail "keeper-managed.json 未落位或非数组形态"
 fi
 wait_first_sentinel_poll "$T_K1" 30 || fail "子哨兵首 poll 未落访问日志（30s）"
 

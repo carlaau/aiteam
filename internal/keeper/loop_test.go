@@ -894,8 +894,22 @@ func TestLoopMountAttemptsBounded(t *testing.T) {
 	}
 }
 
-// TestLoopManagedFilesPerCoord 断言面⑩：keeper-managed.json 落位（每坐标
-// cwd/.aiteam/ 在位+内容可解析含坐标）。
+// readManagedEntries 读 managed 声明文件并解析为数组行（数组化测试观测面）。
+func readManagedEntries(t *testing.T, path string) []managedEntry {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("读 managed 声明文件失败（%s）: %v", path, err)
+	}
+	var entries []managedEntry
+	if err := json.Unmarshal(b, &entries); err != nil {
+		t.Fatalf("managed 声明文件不可解析为数组（%s）: %v\n内容: %s", path, err, b)
+	}
+	return entries
+}
+
+// TestLoopManagedFilesPerCoord 断言面⑩：keeper-managed.json 落位（数组形态：
+// 同 cwd 多 target 合并为单文件多行声明、异 cwd 各落各的；每行含坐标四参+元数据）。
 func TestLoopManagedFilesPerCoord(t *testing.T) {
 	dir := t.TempDir()
 	cwd1 := filepath.Join(dir, "ws1")
@@ -909,39 +923,81 @@ func TestLoopManagedFilesPerCoord(t *testing.T) {
 		mode: "banner", // 秒退形态：多坐标无驻留进程残留
 		targets: []KeeperTarget{
 			{Project: "proj1", Column: "col1", Session: "s1", Role: "executor_x", Cwd: cwd1},
+			{Project: "aiteam", Column: "05", Session: "controller-A", Role: "controller", Cwd: cwd1},
 			{Project: "proj1", Column: "col2", Session: "s2", Role: "controller", Cwd: cwd2},
 		},
 	})
 	waitFor(t, "首次 status 查询", func() bool { return env.stub.statusQueries() >= 1 })
 
-	for _, tc := range []struct{ path, project, column, session, role string }{
-		{filepath.Join(cwd1, ".aiteam", KeeperManagedFile), "proj1", "col1", "s1", "executor_x"},
-		{filepath.Join(cwd2, ".aiteam", KeeperManagedFile), "proj1", "col2", "s2", "controller"},
+	for _, tc := range []struct {
+		path string
+		want []KeeperTarget
+	}{
+		{filepath.Join(cwd1, ".aiteam", KeeperManagedFile), env.cfg.Targets[:2]},
+		{filepath.Join(cwd2, ".aiteam", KeeperManagedFile), env.cfg.Targets[2:]},
 	} {
-		b, err := os.ReadFile(tc.path)
-		if err != nil {
-			t.Fatalf("managed 声明文件未落位（%s）: %v", tc.path, err)
+		entries := readManagedEntries(t, tc.path)
+		if len(entries) != len(tc.want) {
+			t.Fatalf("managed 声明数组行数不符（%s）: got %d want %d\n内容: %v",
+				tc.path, len(entries), len(tc.want), entries)
 		}
-		var payload struct {
-			Project   string `json:"project"`
-			Column    string `json:"column"`
-			Session   string `json:"session"`
-			Role      string `json:"role"`
-			Cwd       string `json:"cwd"`
-			KeeperPID int    `json:"keeper_pid"`
-			ManagedAt string `json:"managed_at"`
-		}
-		if err := json.Unmarshal(b, &payload); err != nil {
-			t.Fatalf("managed 声明文件不可解析（%s）: %v\n内容: %s", tc.path, err, b)
-		}
-		if payload.Project != tc.project || payload.Column != tc.column ||
-			payload.Session != tc.session || payload.Role != tc.role {
-			t.Fatalf("managed 声明文件坐标不符（%s）: %+v", tc.path, payload)
-		}
-		if payload.ManagedAt == "" || payload.KeeperPID == 0 {
-			t.Fatalf("managed 声明文件缺落位时刻/pid（%s）: %+v", tc.path, payload)
+		for i, w := range tc.want {
+			e := entries[i]
+			if e.Project != w.Project || e.Column != w.Column ||
+				e.Session != w.Session || e.Role != w.Role {
+				t.Fatalf("managed 声明行 %d 坐标不符（%s）: got %+v want %+v", i, tc.path, e, w)
+			}
+			if e.ManagedAt == "" || e.KeeperPID == 0 {
+				t.Fatalf("managed 声明行 %d 缺落位时刻/pid（%s）: %+v", i, tc.path, e)
+			}
 		}
 	}
+}
+
+// TestLoopManagedRewriteOnTargetChange 每 tick 全量重写语义（数组化核心行为）：
+// 坐标移出清单后其声明行自然消失——声明文件跟随 keeper.json 收敛，无「已在位
+// 不覆写」残留（旧单对象形态缺陷：移出坐标声明永驻=AI 侧误判已管辖）。
+func TestLoopManagedRewriteOnTargetChange(t *testing.T) {
+	dir := t.TempDir()
+	cwd := filepath.Join(dir, "ws1")
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		t.Fatalf("建工作区目录失败: %v", err)
+	}
+	env := newTestEnv(t, testEnvOpts{
+		mode: "banner",
+		targets: []KeeperTarget{
+			{Project: "proj1", Column: "col1", Session: "s1", Role: "executor_x", Cwd: cwd},
+			{Project: "aiteam", Column: "05", Session: "controller-A", Role: "controller", Cwd: cwd},
+		},
+	})
+	path := filepath.Join(cwd, ".aiteam", KeeperManagedFile)
+	waitFor(t, "首次 status 查询", func() bool { return env.stub.statusQueries() >= 1 })
+	waitFor(t, "首版双行声明落位", func() bool {
+		return len(readManagedEntriesQuiet(t, path)) == 2
+	})
+
+	// 移出第二个坐标（controller-A），手动驱动下一 tick：声明收敛为单行。
+	env.cfg.Targets = env.cfg.Targets[:1]
+	env.tick()
+	waitFor(t, "声明文件收敛为单行", func() bool {
+		entries := readManagedEntriesQuiet(t, path)
+		return len(entries) == 1 && entries[0].Session == "s1"
+	})
+}
+
+// readManagedEntriesQuiet waitFor 轮询形态：失败回 nil（不 Fatal——轮询窗内
+// 文件可能尚未落位/尚为旧版，Fatal 会误杀正常等待）。
+func readManagedEntriesQuiet(t *testing.T, path string) []managedEntry {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var entries []managedEntry
+	if err := json.Unmarshal(b, &entries); err != nil {
+		return nil
+	}
+	return entries
 }
 
 // TestLoopExit3Logged 断言面⑤补形：其余退出形态（退 3 服务不可达等）记日志等

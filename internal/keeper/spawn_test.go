@@ -616,3 +616,45 @@ func TestResumeInjection(t *testing.T) {
 		t.Fatalf("续接回合 argv 应含 --resume echo-session 成对元素（值整元素落位），got: %q", echo2.Args)
 	}
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// v0.5-b4 T6：坐标级 CommandTemplateOverride（role 分流模板）——spawn 选模板面。
+// ─────────────────────────────────────────────────────────────────────────────
+
+// TestSpawnTemplateOverrideSelection T6 选模板面：带 override 的坐标 spawn 吃
+// 覆盖模板（echo 快照 Args 含 override 标记参数），无 override 坐标回落主模板
+// （快照无标记）——executor 零感知+controller 收发室分流的机制底座。
+func TestSpawnTemplateOverrideSelection(t *testing.T) {
+	ctrl := withCwd(t, KeeperTarget{Project: "proj1", Column: "col1", Session: "controller-A", Role: "controller"})
+	exec := withCwd(t, KeeperTarget{Project: "proj1", Column: "col1", Session: "s1", Role: "executor_x"})
+	env := newRoundEnv(t, roundEnvOpts{
+		mode:        "echo",
+		targets:     []KeeperTarget{ctrl, exec},
+		preRegister: []store.KeeperRunInput{baselinePreRun(ctrl, 1), baselinePreRun(exec, 1)},
+	})
+	// 主模板=echo 基建模板（newRoundEnv 注入）；controller 坐标 override=同桩
+	// echo 模板+override 标记参数——快照 Args 是否含标记即「吃了哪份模板」的判别面。
+	bin, _ := os.Executable()
+	env.cfg.Targets[0].CommandTemplateOverride = fmt.Sprintf(
+		`%s -test.run TestRoundStubEntry -- --mode=echo --override-marker=ctrl-relay -p {{MESSAGE}} --cwd {{CWD}} --prompt-file {{PROMPT_FILE}}`, bin)
+
+	for i, coord := range []KeeperTarget{ctrl, exec} {
+		env.srv.seed(roundMsg{Seq: int64(i + 2), Body: fmt.Sprintf("role 分流消息 %d", i)})
+		env.hit(coord, int64(i+2))
+	}
+	for i, coord := range []KeeperTarget{ctrl, exec} {
+		row := env.lastRunRow(coord)
+		row = env.waitForRunState(row.ID, "done")
+		echo := parseEchoPayload(t, row.Stdout)
+		hasMarker := slices.ContainsFunc(echo.Args, func(a string) bool { return a == "--override-marker=ctrl-relay" })
+		if i == 0 { // controller：吃 override
+			if !hasMarker {
+				t.Fatalf("controller 坐标应吃 override 模板（快照 Args 缺 override 标记）: %v", echo.Args)
+			}
+		} else { // executor：回落主模板
+			if hasMarker {
+				t.Fatalf("executor 坐标应回落主模板（快照 Args 不应含 override 标记）: %v", echo.Args)
+			}
+		}
+	}
+}

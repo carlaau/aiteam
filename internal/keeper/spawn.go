@@ -150,8 +150,10 @@ func (h *HitHandler) executeRun(coord KeeperTarget, run store.KeeperRun) {
 		return
 	}
 
-	// ③ 可执行文件预检（模板首 token；LookPath 兼容 PATH 形态命令名）。
-	exe := firstTemplateToken(h.cfg.CommandTemplate)
+	// ③ 可执行文件预检（模板首 token；LookPath 兼容 PATH 形态命令名）——实效
+	//    模板=坐标级 override 优先（v0.5-b4 T6 role 分流），缺席回落主模板。
+	tpl := h.templateFor(coord)
+	exe := firstTemplateToken(tpl)
 	if _, err := exec.LookPath(exe); err != nil {
 		fail(FailExecMissing, fmt.Sprintf("可执行文件不可定位: exe=%s err=%v", exe, err))
 		return
@@ -227,7 +229,7 @@ func (h *HitHandler) executeRun(coord KeeperTarget, run store.KeeperRun) {
 	} else if found {
 		cliSessionID = id
 	}
-	argv := instantiateTemplate(h.cfg.CommandTemplate, templateValues{
+	argv := instantiateTemplate(tpl, templateValues{
 		message:      message,
 		cwd:          coord.Cwd,
 		promptFile:   promptPath,
@@ -479,6 +481,17 @@ func coordinateDirs(cfg *KeeperConfig, t KeeperTarget) (dataDir, homeDir string)
 	dataDir = filepath.Join(root, t.Project, t.Column, t.Session)
 	homeDir = filepath.Join(dataDir, "home")
 	return dataDir, homeDir
+}
+
+// templateFor 该坐标的实效命令行模板（v0.5-b4 T6 role 分流）：坐标级
+// CommandTemplateOverride 非空=用覆盖模板，空=回落 config 主模板（executor
+// 坐标零感知零迁移）。两模板占位符契约同套（ValidateConfig 逐坐标预检），
+// executeRun 的首 token 预检与实例化均经本单源取值。
+func (h *HitHandler) templateFor(coord KeeperTarget) string {
+	if coord.CommandTemplateOverride != "" {
+		return coord.CommandTemplateOverride
+	}
+	return h.cfg.CommandTemplate
 }
 
 // templateValues 模板占位符实例化值。

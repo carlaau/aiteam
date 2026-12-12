@@ -393,38 +393,64 @@ func (l *Loop) querySentinelAlive(ctx context.Context, t KeeperTarget) (bool, er
 	return false, nil
 }
 
-// ensureManagedFiles 每 tick 核坐标清单时确保每坐标 cwd/.aiteam/keeper-managed.json
-// 在位（R7.2 句①判定面：文件不在=未入管辖，AI 自挂）。已在位不覆写（managed_at
-// 语义=首次落位时刻）；落位失败记日志不阻断巡检——声明面是尽力锚，非巡检前置闸。
+// managedEntry keeper-managed.json 声明行：坐标四参+落位元数据。数组为唯一写
+// 形态（v0.5-b4 数组化）：同 cwd 多 target 合并为一个数组文件，每 tick 全量
+// 重写——managed_at/keeper_pid 随重写刷新，语义=最近巡检确认时刻/当前实例
+// pid（文件新鲜度兼作 keeper 活性信号）；单对象旧文件由 AI 侧判定文本兼容
+// 认读（过渡期），keeper 写侧不再产出单对象。
+type managedEntry struct {
+	Project   string `json:"project"`
+	Column    string `json:"column"`
+	Session   string `json:"session"`
+	Role      string `json:"role"`
+	Cwd       string `json:"cwd"`
+	KeeperPID int    `json:"keeper_pid"`
+	ManagedAt string `json:"managed_at"`
+}
+
+// ensureManagedFiles 每 tick 核坐标清单时对每个涉及的 cwd 落声明文件（R7.2 句①
+// 判定面：文件不在=未入管辖，AI 自挂）：同 cwd 多 target 合并为一个数组文件
+// （每 tick 全量重写——移出清单的坐标行自然消失），不同 cwd 各落各的。落位
+// 失败记日志不阻断巡检——声明面是尽力锚，非巡检前置闸。
 func (l *Loop) ensureManagedFiles(ctx context.Context) {
+	byCwd := make(map[string][]KeeperTarget)
+	var order []string // 按 targets 声明序去重收录 cwd，行序稳定可测
 	for _, t := range l.cfg.Targets {
+		if _, ok := byCwd[t.Cwd]; !ok {
+			order = append(order, t.Cwd)
+		}
+		byCwd[t.Cwd] = append(byCwd[t.Cwd], t)
+	}
+	for _, cwd := range order {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := l.ensureManagedFile(t); err != nil {
+		if err := l.writeManagedFile(cwd, byCwd[cwd]); err != nil {
 			l.logger.Warn("keeper-managed.json 落位失败",
-				"cwd", t.Cwd, "project", t.Project, "column", t.Column, "err", err)
+				"cwd", cwd, "targets", len(byCwd[cwd]), "err", err)
 		}
 	}
 }
 
-func (l *Loop) ensureManagedFile(t KeeperTarget) error {
-	path := filepath.Join(t.Cwd, ".aiteam", KeeperManagedFile)
-	if _, err := os.Stat(path); err == nil {
-		return nil
-	}
+func (l *Loop) writeManagedFile(cwd string, targets []KeeperTarget) error {
+	path := filepath.Join(cwd, ".aiteam", KeeperManagedFile)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("建 .aiteam 目录失败: %w", err)
 	}
-	payload, err := json.Marshal(map[string]any{
-		"project":    t.Project,
-		"column":     t.Column,
-		"session":    t.Session,
-		"role":       t.Role,
-		"cwd":        t.Cwd,
-		"keeper_pid": os.Getpid(),
-		"managed_at": time.Now().Format(time.RFC3339),
-	})
+	now := time.Now().Format(time.RFC3339)
+	entries := make([]managedEntry, 0, len(targets))
+	for _, t := range targets {
+		entries = append(entries, managedEntry{
+			Project:   t.Project,
+			Column:    t.Column,
+			Session:   t.Session,
+			Role:      t.Role,
+			Cwd:       t.Cwd,
+			KeeperPID: os.Getpid(),
+			ManagedAt: now,
+		})
+	}
+	payload, err := json.Marshal(entries)
 	if err != nil {
 		return fmt.Errorf("序列化声明内容失败: %w", err)
 	}

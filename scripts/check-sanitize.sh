@@ -75,7 +75,13 @@ FORCE_SCAN_PREFIXES=(
 #    主仓根跑时把另一份脚本当普通文件扫出。
 SPEC_README="docs/planning/_template/README.md"
 SELF_SCRIPT="scripts/check-sanitize.sh"
-EXEMPT_FILES=("$SPEC_README" "$SELF_SCRIPT")
+# ③ .aiteam/keeper-managed.json —— keeper 生产写侧运行态声明文件：.gitignore
+#    `.aiteam/*` 已界定不入库（仅 cli.json/onboarding.md 白名单入库）；cwd 字段
+#    =AI 判定四参全等行的生产功能数据，真实工作区路径属运行必需不可占位化。
+#    find 全量扫描不辨 gitignore，对其豁免=扫界修正（运行态非入库内容），非
+#    内容豁免——入库文件仍全查。
+RUNTIME_MANAGED=".aiteam/keeper-managed.json"
+EXEMPT_FILES=("$SPEC_README" "$SELF_SCRIPT" "$RUNTIME_MANAGED")
 
 usage() {
   # 打印头注释块（自第 2 行起逐行打印 # 行，遇首个非注释代码行即止——对行号漂移免疫）

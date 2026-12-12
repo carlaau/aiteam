@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -164,6 +165,12 @@ type KeeperTarget struct {
 	// BaselineSeq 接入基线按坐标显式覆盖（R4.2）：0/缺省=自动取值（该坐标首次
 	// 接管时取全局最大 seq）。
 	BaselineSeq int
+
+	// CommandTemplateOverride 坐标级命令行模板覆盖（v0.5-b4 T6 role 分流）：
+	// 非空=该坐标 spawn 用此模板（占位符契约与主模板同一套校验：三必需占位符
+	// +首 token 可定位）；空=回落 config 主模板（executor 坐标零感知零迁移）。
+	// 收发室形态（controller 坐标轻回合）经此注入。
+	CommandTemplateOverride string
 }
 
 // KeeperConfig keeper 配置实效结构（缺省补全后的形态）：LoadKeeperConfig 产出、
@@ -215,6 +222,8 @@ type rawKeeperTarget struct {
 	Role        string `json:"role"`
 	Cwd         string `json:"cwd"`
 	BaselineSeq int    `json:"baseline_seq"` // 0/缺省=自动取值，无需指针区分
+
+	CommandTemplateOverride string `json:"command_template_override"` // 空/缺省=回落主模板
 }
 
 // rawKeeperConfig keeper.json 原始形状：可省数值字段用指针区分「缺席」与「显式 0」
@@ -277,6 +286,7 @@ func LoadKeeperConfig(path string) (*KeeperConfig, error) {
 		cfg.Targets = append(cfg.Targets, KeeperTarget{
 			Project: rt.Project, Column: rt.Column, Session: rt.Session,
 			Role: rt.Role, Cwd: rt.Cwd, BaselineSeq: rt.BaselineSeq,
+			CommandTemplateOverride: rt.CommandTemplateOverride,
 		})
 	}
 	if raw.EnvAllowlist == nil {
@@ -426,6 +436,19 @@ func ValidateConfig(cfg *KeeperConfig) error {
 		if t.BaselineSeq < 0 {
 			d.addf("targets[%d].baseline_seq: 不能为负，当前 %d（0/缺省=自动取值）", i, t.BaselineSeq)
 		}
+		// 坐标级 override 模板（v0.5-b4 T6 role 分流）：非空时占位符契约+首 token
+		// 可定位性同主模板口径逐坐标校验（笔误静默放行=命中期才 failed 终态事件
+		// 丢失，同 P2-6 理由）；空=零校验负担（回落主模板）。
+		if t.CommandTemplateOverride != "" {
+			for _, diag := range checkCommandTemplate("targets["+strconv.Itoa(i)+"].command_template_override", t.CommandTemplateOverride) {
+				d.addf("%s", diag)
+			}
+			if exe := firstTemplateToken(t.CommandTemplateOverride); exe == "" {
+				d.addf("targets[%d].command_template_override: 模板为空（无首 token 可执行文件可定位）", i)
+			} else if _, err := exec.LookPath(exe); err != nil {
+				d.addf("targets[%d].command_template_override: 首 token 可执行文件不可定位: %s（%v——模板按空白拆分，各 token 不能含空格）", i, exe, err)
+			}
+		}
 		key := t.Project + "\x00" + t.Column + "\x00" + t.Session + "\x00" + t.Role
 		if first, dup := seen[key]; dup {
 			d.addf("targets[%d]: 坐标重复（project=%q column=%q session=%q role=%q，与 targets[%d] 重复）",
@@ -436,7 +459,7 @@ func ValidateConfig(cfg *KeeperConfig) error {
 	}
 
 	// ③ 模板占位符完整性。
-	d = append(d, checkCommandTemplate(cfg.CommandTemplate)...)
+	d = append(d, checkCommandTemplate("command_template", cfg.CommandTemplate)...)
 
 	// ③' 模板首 token 可定位性预检（P2-6：R1「启动即校验、失败即拒起」补齐执行端
 	//    面——首 token 定位不到时若放行，keeper 正常启动，每次命中才失败成
@@ -466,11 +489,12 @@ func validRole(role string) bool {
 	return role == "controller" || role == "executor" || executorRoleRe.MatchString(role)
 }
 
-// checkCommandTemplate 模板占位符校验：出现的占位符必须属于已知集（未知占位符
+// checkCommandTemplate 模板占位符校验（field=诊断字段名前缀，主模板与坐标级
+// override 同套契约）：出现的占位符必须属于已知集（未知占位符
 // 拒起——模板笔误会静默注入空串）；{{MESSAGE}}/{{CWD}}/{{PROMPT_FILE}} 三必需
 // 占位符必须在场（{{CLI_SESSION_ID}} 可缺席）；残余 "{{"=未闭合花括号拒起
 // （畸形段会原样进 spawn 参数）。
-func checkCommandTemplate(tpl string) []string {
+func checkCommandTemplate(field, tpl string) []string {
 	var diags []string
 	var unknown []string
 	for _, m := range placeholderRe.FindAllStringSubmatch(tpl, -1) {
@@ -480,8 +504,8 @@ func checkCommandTemplate(tpl string) []string {
 	}
 	if len(unknown) > 0 {
 		diags = append(diags, fmt.Sprintf(
-			"command_template: 未知占位符 %s（合法占位符集：{{MESSAGE}}/{{CWD}}/{{PROMPT_FILE}}/{{CLI_SESSION_ID}}）",
-			strings.Join(unknown, "、")))
+			"%s: 未知占位符 %s（合法占位符集：{{MESSAGE}}/{{CWD}}/{{PROMPT_FILE}}/{{CLI_SESSION_ID}}）",
+			field, strings.Join(unknown, "、")))
 	}
 	var missing []string
 	for _, req := range requiredPlaceholders {
@@ -491,11 +515,11 @@ func checkCommandTemplate(tpl string) []string {
 	}
 	if len(missing) > 0 {
 		diags = append(diags, fmt.Sprintf(
-			"command_template: 缺少必需占位符 %s（{{CLI_SESSION_ID}} 可选缺席）",
-			strings.Join(missing, "、")))
+			"%s: 缺少必需占位符 %s（{{CLI_SESSION_ID}} 可选缺席）",
+			field, strings.Join(missing, "、")))
 	}
 	if strings.Contains(placeholderRe.ReplaceAllString(tpl, ""), "{{") {
-		diags = append(diags, "command_template: 存在未闭合的占位符花括号（如 \"{{MESSAGE\"）")
+		diags = append(diags, field+": 存在未闭合的占位符花括号（如 \"{{MESSAGE\"）")
 	}
 	return diags
 }
