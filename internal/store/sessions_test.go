@@ -577,3 +577,68 @@ func TestListAliveSessionNamesLastSeen(t *testing.T) {
 		t.Errorf("空格子返回 = %#v，期望非 nil 空切片", empty)
 	}
 }
+
+// totalChanges SQLite 会话级写计数（total_changes() 自连接起累计）——M-52 P3②
+// 幂等收敛的写次数观测面（DO UPDATE ... WHERE false 不计 changes，跳写=零增量）。
+func totalChanges(t *testing.T, s *Store) int64 {
+	t.Helper()
+	var n int64
+	if err := s.DB.QueryRow(`SELECT total_changes()`).Scan(&n); err != nil {
+		t.Fatalf("查询 total_changes 失败: %v", err)
+	}
+	return n
+}
+
+// TestUpsertHeartbeatIdempotent M-52 P3②（task-m54-watch-enhance T5）：心跳 upsert
+// 幂等收敛——面板/MCP 轮询双请求（摘要+事件）同拍到达各自触发中间件 upsert，
+// last_seen_at 副作用双计（写放大）。收敛形态=UPSERT 加幂等 WHERE（同值跳写）：
+//
+//	① 同秒同值二调零写入（total_changes 零增量——红锚：现实现无条件写=+1）；
+//	② 同秒 role 变更仍生效（D5 role 静默覆盖语义不变——守恒锚）；
+//	③ 跨秒心跳照常刷新（心跳语义不变——守恒锚）。
+//
+// 行为面=心跳语义不变（同秒双写与单写对失联判定零差异），副作用一次。
+func TestUpsertHeartbeatIdempotent(t *testing.T) {
+	s := openTemp(t)
+	const t0 = "2026-01-01T08:00:00Z"
+	const t1 = "2026-01-01T08:00:05Z"
+	injectFixedClock(t, t0)
+	pid := seedProject(t, s, "p-a", "项目A", ProjectStatusActive, 900, "2026-01-01T00:00:00Z")
+	cid := seedColumn(t, s, pid, "05", "栏目05", ColumnStatusActive, "2026-01-01T00:00:00Z")
+
+	if _, err := s.UpsertSession(pid, cid, "executor-A", "executor"); err != nil {
+		t.Fatalf("首插失败: %v", err)
+	}
+
+	// ① 同秒同值二调：幂等跳写（写放大收敛锚）。
+	before := totalChanges(t, s)
+	got, err := s.UpsertSession(pid, cid, "executor-A", "executor")
+	if err != nil {
+		t.Fatalf("同秒二调失败: %v", err)
+	}
+	if after := totalChanges(t, s); after-before != 0 {
+		t.Errorf("同秒同值二调写增量 = %d，期望 0（幂等跳写——双请求副作用一次）", after-before)
+	}
+	if got.RoleChanged {
+		t.Error("同秒同值二调 RoleChanged = true，期望 false（role 未变）")
+	}
+
+	// ② 同秒 role 变更：D5 静默覆盖语义保持（幂等 WHERE 不拦 role 差异）。
+	got2, err := s.UpsertSession(pid, cid, "executor-A", "executor_B")
+	if err != nil {
+		t.Fatalf("同秒 role 变更失败: %v", err)
+	}
+	if !got2.RoleChanged || got2.OldRole != "executor" {
+		t.Errorf("同秒 role 变更 RoleChanged/OldRole = %v/%q，期望 true/executor（D5 语义不变）", got2.RoleChanged, got2.OldRole)
+	}
+
+	// ③ 跨秒心跳刷新：last_seen_at 随注入时钟推进（心跳语义不变锚）。
+	injectFixedClock(t, t1)
+	got3, err := s.UpsertSession(pid, cid, "executor-A", "executor_B")
+	if err != nil {
+		t.Fatalf("跨秒心跳失败: %v", err)
+	}
+	if got3.Session.LastSeenAt != t1 {
+		t.Errorf("跨秒心跳 last_seen_at = %q，期望 %q（心跳照常刷新）", got3.Session.LastSeenAt, t1)
+	}
+}

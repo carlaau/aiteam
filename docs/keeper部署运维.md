@@ -165,3 +165,157 @@ keeper 作为无人值守编排器，行为面冻结四条纪律（权威出处�
 - **keeper 做好了，原本功能保留还是要什么处理？** 共存零改动渐进迁移——见[§五](#五与原哨兵功能共存渐进迁移)：keeper 不改任何既有链路，未管辖坐标照旧，按坐标入清单/移出清单随时切换与回退。
 - **keeper 服务装好后回合一直拉不起来？** 按序核对：① `keeper-service.log` 有无启动校验诊断（配置字段问题看 §二字段表逐条对）；② 服务账户 PATH 里 node 可达（服务账户与交互账户 PATH 不同——§三部署前提④，先以演练配置单回合验证）；③ 服务是否 RUNNING 且非 STOPPED（AppExit 2=Exit：停态即配置校验失败拒起，看事件日志与 log 定位字段）；④ 频控闸（`max_runs_per_hour` 缺省 12 次/时）与并行闸（`max_concurrent` 缺省 2）是否已满。
 - **卸载 keeper 后 AI 窗不挂哨兵了？** keeper-managed.json 声明文件残留——AI 按判定表读成「已管辖→零哨兵动作」而坐标失守。跑 uninstall 脚本带 `-ConfigPath` 获逐坐标残留提醒清单，人工核对删除对应工作区的 `.aiteam/keeper-managed.json` 后，AI 即恢复自挂旧纪律。
+
+## 十、hook 观测层（zcode 宿主 hook，v0.5.2 Phase 1 起）
+
+> 本节定位：不经 keeper、不增 serve 端点，用 zcode 宿主官方 hook 机制补「执行层事件」观测——Stop 回合边界写心跳（窗活跃可观测）+哨兵自愈补挂+PostToolUse 关键动作留痕。机制事实依据见 [research/2026-12-12-zcode插件与hook体系探证.md](planning/research/2026-12-12-zcode插件与hook体系探证.md)（7 事件全集/配置三源合并/headless 同链路）。
+
+### 机制速览（配置前必读三条）
+
+- **事件全集 7 种**：`SessionStart` / `UserPromptSubmit` / `PreToolUse` / `PermissionRequest` / `PostToolUse` / `PostToolUseFailure` / `Stop`——没有 Claude Code 的 `Notification`/`SessionEnd`/`SubagentStop`；**事件键写错整份配置失效**（宿主 `.strict()` schema，同文件内合法 hook 一并失效）。
+- **配置三源合并**：用户级 `~/.zcode/cli/config.json` 的 `hooks.events`（**绕开信任门**）；项目级 `<workspace>/.zcode/config.json`（**带信任门**——首次生效需用户在宿主确认信任 workspace hooks）；插件级 `hooks/hooks.json`。headless（`--prompt`）与桌面同链路生效。
+- **执行机制**：事件触发时宿主把 JSON（`sessionId`/`cwd`/`timestamp`/`toolName`/`toolInput`/`toolResponse` 等）写 stdin spawn hook 进程；**aiteam hook 失败后果两形态分述（M-51 勘误——原「hook 出错默认放行不阻塞回合」一句对退 2 场景不成立）**：①serve 不可达=降级退 0（不阻塞回合，stderr 留诊断——观测层恒 exit 0 除用法错）；②身份缺失/用法错=退 2——宿主对 hook 退出非零默认放行（可配 `onError: "deny"`，仅 PreToolUse 生效），但 **Stop 挂载位退 2 时宿主强制续跑烧 token**（`stopShouldContinue`+additionalContext 注入上限 `MAX_STOP_HOOK_CONTINUATIONS=3`；预审退 7 实锤=宿主源 configured-runner-callback.ts:128-130+hooks.ts:232-241；未来插件 hooks 并入方案前置=缺身份必须退 0，task-plugin.md 边界节已登记）。命令形态 `command`（shell 命令）与 `process`（args 数组直启）两种；matcher 按 `matcher` 字符串匹配。
+
+### aiteam hook 命令（两入口，v0.5.2 起）
+
+| 命令 | 挂载事件 | 行为 |
+|---|---|---|
+| `aiteam hook heartbeat --project <p> --column <c> --session <s> --role <r>` | Stop（每回合结束触发） | 写本地心跳文件 `~/.aiteam/heartbeat/<project>_<column>_<session>_<role>.json`（mtime 即活跃时刻）+查本坐标哨兵态，无活哨兵则自动补挂 watch（serve 不可达降级跳过，stderr 留诊断） |
+| `aiteam hook action --project <p> --column <c> --session <s> --role <r> [--tool <name>] [--summary <text>]` | PostToolUse（matcher 过滤关键工具） | 追加事件文件 `<工作区根>/.aiteam/events.jsonl`（工作区根按 stdin JSON 的 `cwd` 字段定位，缺省回退 hook 进程 cwd） |
+
+**心跳读侧一句话**：心跳文件 mtime 即活跃时刻，总控窗/看板（Phase 3）可直接读该文件判活跃，零 serve 端点。
+
+**哨兵命中回执观测（服务端留痕，b8-W3 落地/M-54② 核验在案）**：watch 哨兵命中时服务端 poll 端点尽力回写该会话行 `sentinel_last_hit_at`（命中即注销哨兵行，故留痕落会话行不落哨兵行；留痕 UPDATE 失败 slog 降级零阻塞，命中语义不受影响；与 `--on-hit` 钩子完全独立——不开钩子也留痕）。观测面三处：①`aiteam status` 人类可读行「·命中 Ns 前」后缀；②`status --json` sessions[].`sentinel_last_hit_at`（`''`=从未命中）；③看板会话卡「哨兵·N 前命中」徽标。值守健康判读：在挂（sentinels 活）+近期命中=哨兵链路端到端活；在挂但久未命中=大概率只是没消息（空轮不记），配合信箱 unread 计数判读。
+
+### 项目级 `.zcode/config.json` 配置样例（hook 命令内联身份四参，每坐标一行）
+
+```json
+{
+  "hooks": {
+    "events": {
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "shell": true,
+              "command": "~/.aiteam/aiteam hook heartbeat --project <项目code> --column <栏目号> --session <会话名> --role <角色>",
+              "timeoutMs": 10000,
+              "statusMessage": "aiteam: 心跳上报…"
+            }
+          ]
+        }
+      ],
+      "PostToolUse": [
+        {
+          "matcher": "Write|Edit|Bash",
+          "hooks": [
+            {
+              "type": "command",
+              "shell": true,
+              "command": "~/.aiteam/aiteam hook action --project <项目code> --column <栏目号> --session <会话名> --role <角色>",
+              "timeoutMs": 10000,
+              "statusMessage": "aiteam: 动作留痕…"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
+```
+
+- **每坐标一行**：同工作区多坐标观测=在 `hooks` 数组内逐坐标复制一行命令（身份四参各异）；`Stop` 条目无工具名故不配 `matcher`。
+- **信任门提示**：项目级 hooks 首次生效需用户在宿主确认信任 workspace hooks（宿主信任面 `workspace-hook-trust*`，未确认时诊断 `config_project_hooks_pending_trust` 可见待信任态）；**用户级配置绕开信任门**。
+- **事件键拼写红线**：`Stop`/`PostToolUse` 等事件键严格按上表 7 事件全集拼写——写错整份配置失效（`.strict()` schema 拒收，非静默忽略单条）。
+- 样例条目字段形态（`type`/`shell`/`command`/`timeoutMs`/`statusMessage`）参照本机实跑 zusage 插件 hooks.json 活例；字段面以宿主 schema 为准（`adapters/src/config/schema.ts`，见探证报告 §一.4）。`~` 展开按部署机 shell 实情核（Windows 原生 shell 不展开 `~` 时改写绝对路径）。
+
+### 用户级 `~/.zcode/cli/config.json` 配置样例（hooks.events 同款，绕开信任门）
+
+在用户级 config.json 顶层对象内加 `hooks` 键，内容与上节项目级样例同款结构（`hooks.events` 下按事件名挂条目）——把上节 `hooks` 对象整体并入即可。用户级对本机**所有**工作区生效且免信任门确认，适合个人固定值守坐标；项目级只对单工作区生效，适合按项目精细配置。改前备份 config.json（事件键写错整份用户配置失效）。
+
+### 排障（四症状速查）
+
+| 症状 | 排查序 |
+|---|---|
+| hook 未触发 | ①配置层级与键拼写：用户级=`hooks.events`，项目级 `.zcode/config.json` 同构——层级错=整份不生效；②事件名是否在 7 全集内（写错整份配置失效，含同文件内其它合法 hook）；③项目级信任门是否已确认（宿主首次加载 workspace hooks 会弹信任确认，未确认=不生效，诊断 `config_project_hooks_pending_trust`）；④headless 与桌面同链路——一侧生效另一侧不生效先核两侧实际加载的工作区路径是否同一份配置 |
+| 心跳文件未落 | ①home 解析：hook 进程的 `HOME`/`USERPROFILE` 与交互终端可能不同（服务账户/沙箱环境）——心跳落 hook 进程视角的 `~/.aiteam/heartbeat/`，先核该视角实际路径；②`~/.aiteam/heartbeat` 目录权限（不可写时 hook 失败默认放行不阻塞回合，stderr 留诊断） |
+| 哨兵补挂未生效 | serve 不可达时**降级跳过属预期行为**（心跳文件照写，watch 补挂跳过，stderr 留诊断）——核 serve 可达性与 hook stderr；补挂遵守既有哨兵纪律：仅无活哨兵时补、不顶替在岗哨兵、`--force` 单发语义不破坏 |
+| 事件文件未追加 | 事件文件落 `<工作区根>/.aiteam/events.jsonl`，工作区根按 **stdin JSON 的 `cwd` 字段**定位；stdin 无 `cwd` 字段时**回退 hook 进程 cwd**——找文件先核这两处（cwd 指向别处=事件落在别的工作区）；另核 matcher 是否匹配（工具名不在 `Write\|Edit\|Bash` 则根本不触发） |
+
+与 keeper 的交接：v0.5.2 起 keeper 服务已卸载（退场态），本节 hook 观测层独立于 keeper 运行；候 keeper 重启时代，hook 心跳作为其门闸判活的活跃输入配合（配合设计候架构定案），当前零部署耦合。
+
+## 十一、MCP server 运维（宿主挂载形态，v0.5.2 起）
+
+> 本节定位：`aiteam mcp` 把四命令（send/poll/ack/status）挂成宿主原生 MCP 工具（stdio 子进程形态）。挂载配置样例（zcode/claude code/cursor 三家键形）见 README「aiteam MCP server」节，本节只记运维面。
+
+### 部署要点
+
+- **每坐标一实例**：一个 MCP 实例=一组身份四参（`--project <p> --column <c> --session <s> --role <r>` 启动必填，缺任一即退 2 不起环）——同工作区多坐标=挂多个 server 条目（条目名各异、身份四参各异）。身份四参即四工具调用的**默认身份**（工具参数显式传可覆盖）；一格一人纪律照旧，禁同格双实例双消费者。
+- **serve 地址与令牌**：与 CLI 同款解析链（`--server`/`--token` 显式 flag 优先，缺省走 `.aiteam/cli.json` 五级查找）；MCP 实例零本地状态（会话注册/位点全在 serve 侧），serve 重启不要求重启实例。
+- **stdio 是协议通道**：诊断只走 stderr（畸形入站行一行诊断，其余安静）——排查先看宿主日志里捕获的 stderr；stdout 零混写。
+- **进程生命周期归宿主**：spawn/kill 随宿主会话走，stdin 关闭=自然退场（EOF 退 0），无守护无自动重连——宿主重开会话即新实例；`watch` 哨兵不做工具，值守面仍走 CLI（MCP 实例不承担值守）。
+
+### 常见故障速查
+
+| 症状 | 原因与处置 |
+|---|---|
+| 宿主里看不到 `aiteam_*` 四工具 | 宿主没拉起进程：核挂载配置键形（zcode=`mcp.servers`，claude code/cursor=`mcpServers`）与 `command` 路径（配置文件不展开 `~`/环境变量，用绝对路径）；zcode schema 严格——未知键整条丢弃（配置在而工具不在先核这条） |
+| 挂载即失败/工具调用报用法错 | 身份四参缺失退 2：`aiteam mcp` 启动期缺任一身份参数即退 2（stderr 单行用法提示）——补齐 server 条目的 args 四参 |
+| 工具调用 `isError:true` 文案「服务不可达 …（server=<addr>）」 | serve 不可达：服务未起或地址解析落空——核 serve 存活与 `--server`/cli.json；isError 是工具结果非协议错误（会话不断），文案与 CLI 同源，模型可读后自纠 |
+| 工具调用 `isError:true` 409/404 类文案 | serve 业务拒绝原样透传（agent_conflict/column_not_found 等，CLI 同源文案）：按业务语义处置（如同格双活会话=收一窗再发） |
+| 协议级 `-32602` | 参数面本地校验失败（缺必填/类型不符/未知工具），零网络发出——改对参数即可；`-32601`=未知方法（宿主调了 prompts 等未收录面，属预期：Phase 2 只做 tools，resources 面 Phase 3 起已收录） |
+
+
+## 十二、zcode 插件运维（面板+工具两合一件，v0.5.2 Phase 3 起）
+
+> 本节定位：本仓 `plugins/` 本地市场件（aiteam 插件=MCP 四工具+桌面看板面板+三件技能两合一）的装后运维面。安装动线与装后必配（身份四参+aiteam_bin 绝对路径，UI 步骤=用户侧动作）见 README「aiteam zcode 插件」节，本节只记更新/卸载/清理/排障。
+
+### 更新与卸载回滚
+
+- **更新动线**：改插件源码 → **同步升 manifest version 与市场条目 version 两处**（`plugins/aiteam/.zcode-plugin/plugin.json` + `plugins/marketplace.json`，不一致=装后版本幻影）→ 桌面插件市场页「刷新该市场」→ 插件详情「更新」→ 重启桌面实例生效。**源码不是热加载**：刷新只更新市场目录清单，更新/重装才换本地副本，重启才生效。
+- **卸载=回滚**：`zcode plugins uninstall aiteam@<marketplace-id> --force`（非交互必带 `--force`）——卸载通道自动清 `installed_plugins.json`+cache 插件副本+`~/.zcode/cli/config.json` 的 plugins 配置（enabledPlugins/options）+`plugin-secrets.json`；hooks/mcp/面板随插件失效（Phase 1 手配 hooks 不受影响，独占生效）。**桌面安装位零写入**：插件全部产物落宿主 `~/.zcode/cli/plugins/` 面与市场注册文件（known_marketplaces.json），无 asar/引擎文件触碰——卸载即干净回滚，不需还原任何补丁。
+- **残留清理面清单**（卸载自动清；异常中断/手工装后按此核对两处）：①`~/.zcode/cli/config.json` 的 `plugins.enabledPlugins` 与 `plugins.options["aiteam@<marketplace-id>"]` 键（user scope 普通键：身份四参/aiteam_bin/serve_url）；②`~/.zcode/cli/plugin-secrets.json`（serve_token 等敏感值与 workspace 级值落此）。
+
+### 常见故障速查（五症状）
+
+| 症状 | 原因与处置 |
+|---|---|
+| 工具面板全无（server 没拉起） | 装后必配缺漏：身份四参缺任一=server 启动退 2（stderr 单行用法提示，看宿主日志里捕获的 stderr）；`aiteam_bin` 路径错/不可达=spawn 直拉失败（不经 shell、`~` 不展开，用绝对路径，Windows 形如 `<aiteam 安装根>\aiteam.exe`）——「设置→插件→详情 Advanced」补配后重启会话 |
+| 面板打不开（无侧栏入口/无面板资源） | 宿主不支持 `ui.surfaces` 面板面或 capabilities 缺（旧版宿主/非桌面形态）——宿主能力边界非缺陷；四工具面不受影响照用 |
+| 面板开了但数据不自动刷新 | 宿主缺 resourceSubscribe 订阅能力（`experimental["zcode/resourceSubscribe"]`）——面板检测后降**纯拉态**（手动刷新兜底），非缺陷；另有会话关=推送源停（MCP server 随会话存亡），重开会话自愈 |
+| 工具/面板报「serve 不可达」 | 板上态/信箱区降级提示（事件区本地直读不受影响）——核 serve 存活+`serve_url` 配置（置空走 `AITEAM_SERVER` 环境变量链，与 CLI/hooks 同源）与 `serve_token`（有令牌的 serve 必配）；插件自动更新轮询在不可达期指数退避（非卡死，恢复自愈） |
+| 版本幻影（市场页与插件详情版本不一致/更新后无变化） | 市场条目 version 与 manifest version 不一致所致——本仓两处已取齐 0.1.0（dddf193 微调笔）；自维护市场改版时须同步升两处 version 再刷新市场页 |
+
+## 十三、会话格预登记运维（M-55，v0.5.2 起）
+
+### 机制速览（部署/升级前读三条）
+
+1. **格=预登记资源**（迁移 v6 `role_registry` 表，存量库重开自动补表零手工）：总控=户籍警——`aiteam role register` 预登记合法格后，执行者方可声明（身份四头心跳链）与收信（direct 投递）。声明端/投递端双校验共用判定源（registry∪sessions 双轨）。
+2. **存量迁移=方案 c 双轨（升级零打断）**：存量 sessions **不自动转**预登记；校验按「该 role 在该栏**从未出现过**」判新——sessions 历史行（含存量错名格、已失联死行）幂等放行，registry∪sessions 皆无才 4xx。效果=错名新格不再产生（根治增量）+现役窗平滑过渡。板上遗留错名格治理属候办，不阻塞升级。
+3. **豁免面**：`controller` role 声明豁免校验（总线发起位+空库 bootstrap 死锁规避）；role register/list 端点完全豁免心跳链（登记自举——CLI 身份四参复用表达目标格，`--role` 即登记目标）。
+
+### 登记运维动线（总控视角）
+
+```bash
+# 预登记执行者格（幂等：重复登记回显 already registered 零写）
+aiteam role register --project proj-a --column 05 --session executor_D --role executor_D
+
+# 观测该栏登记清单（registry 面；sessions 存量格经 status/session list 对照）
+aiteam role list --project proj-a --column 05
+```
+
+### 错名拒绝面与逃生门
+
+- 声明被拒（`role_not_registered`）：错误文案附该栏已存在格清单+登记命令教学句——执行者正确动线=回执总控登记，**勿自行换名**。
+- 投递被拒（`target_not_found`）：附 -/_ 形态近邻候选指认（`executor-A` → 提示形近 `executor_A`，对家实战连环坑形态）；全新格（无变体命中）附全清单教学。
+- 逃生门 `--allow-new`（send）：显式强投跳过校验直投（语义=「我确认要新建此格」）——预派场景**正路=先 role register**，allow-new 是兜底不猜不回退。
+
+### 常见故障速查
+
+| 症状 | 判定与处置 |
+|---|---|
+| 升级后现役窗突然被拒 | 双轨判定应放行存量格——若被拒核该 role 在 sessions 有无历史行（`session list`）；无历史行=它本就是新格，走 role register 正路 |
+| role register 被拒 invalid_role | 形态闸三形态外（与心跳中间件同一规约：controller/executor/executor_<标识>）——改合法形态再登记 |
+| registry 登记了但仍被拒 | 核登记域与声明/投递域是否同 (project,column)——格域精确不外溢（05 登记的格在 06 仍拒） |
+| MCP aiteam_send 同样被拒 | 正常=双端校验 CLI/MCP 两形态同源生效（走同一 serve handler，零差异）；确认非缺陷 |

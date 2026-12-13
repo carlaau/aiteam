@@ -54,8 +54,9 @@ func TestSkillsPathAlignment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("遍历 embed 技能包失败: %v", err)
 	}
-	// 16 个技能 SKILL.md（+LICENSES.md 同在闸内）全在位——embed 树被误排空/误排除时此处先红
-	if skillN != 16 {
-		t.Errorf("embed 技能包 SKILL.md 数 = %d，期望 16（16 个技能目录全在位，外加 LICENSES.md）", skillN)
+	// 17 个技能 SKILL.md（+LICENSES.md 同在闸内）全在位——embed 树被误排空/误排除时此处先红
+	// （M-56：foundation-rework 收编 16→17 个技能目录，锚随技能包刷新惯例）
+	if skillN != 17 {
+		t.Errorf("embed 技能包 SKILL.md 数 = %d，期望 17（17 个技能目录全在位，外加 LICENSES.md）", skillN)
 	}
 }

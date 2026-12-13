@@ -21,7 +21,8 @@ const (
 )
 
 // seedColumnOnly 向已有项目补插栏目夹具（返回栏目 id 供 column_id 归属断言；
-// 照 middleware_test 直插 SQL 惯例，不依赖 CRUD）。
+// 照 middleware_test 直插 SQL 惯例，不依赖 CRUD）。M-55 双校验适配同
+// seedProjectColumn：预登记 executor/controller 两格（「已登记世界」模拟）。
 func seedColumnOnly(t *testing.T, st *store.Store, projCode, colCode, colStatus string) int64 {
 	t.Helper()
 	var projectID int64
@@ -38,6 +39,7 @@ func seedColumnOnly(t *testing.T, st *store.Store, projCode, colCode, colStatus 
 		t.Fatalf("插入栏目夹具 %q 失败: %v", colCode, err)
 	}
 	id, _ := res.LastInsertId()
+	registerDefaultRoles(t, st, projectID, id, ts)
 	return id
 }
 
@@ -84,6 +86,11 @@ func TestSendDirect(t *testing.T) {
 	h, st := newTestEnv(t)
 	projectID, columnID := seedProjectColumn(t, st, "p-a", store.ProjectStatusActive, authCol, store.ColumnStatusActive)
 	col06 := seedColumnOnly(t, st, "p-a", "06", store.ColumnStatusActive)
+	// M-55 双校验适配：跨栏目用例目标格 executor_reviewer@06 显式登记（「已登记
+	// 世界」模拟——默认两格不覆盖变体 role）。
+	if _, _, err := st.RegisterRole(projectID, col06, "executor_reviewer", "", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatalf("预登记 executor_reviewer 失败: %v", err)
+	}
 	const t0 = "2026-01-01T08:00:00Z"
 	injectFixedClock(t, t0)
 
@@ -1478,7 +1485,11 @@ func seedRawMessage(t *testing.T, st *store.Store, projectID, columnID int64, ki
 func TestReceiptHappy(t *testing.T) {
 	h, st := newTestEnv(t)
 	projectID, col05 := seedProjectColumn(t, st, "p-a", store.ProjectStatusActive, authCol, store.ColumnStatusActive)
-	seedColumnOnly(t, st, "p-a", "06", store.ColumnStatusActive)
+	col06 := seedColumnOnly(t, st, "p-a", "06", store.ColumnStatusActive)
+	// M-55 双校验适配：目标格 executor_reviewer@06 显式登记（「已登记世界」模拟）。
+	if _, _, err := st.RegisterRole(projectID, col06, "executor_reviewer", "", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatalf("预登记 executor_reviewer 失败: %v", err)
+	}
 	// 回执方 executor-B 注册到 05（其身份四头经中间件也可隐式注册，预注册使
 	// 会话 id 断言可直查）。
 	up, err := st.UpsertSession(projectID, col05, "executor-B", "executor")
@@ -1674,6 +1685,11 @@ func TestReceiptSystemBlockMessage(t *testing.T) {
 func TestReceiptIdempotent(t *testing.T) {
 	h, st := newTestEnv(t)
 	projectID, col05 := seedProjectColumn(t, st, "p-a", store.ProjectStatusActive, authCol, store.ColumnStatusActive)
+	// M-55 双校验适配：换人重执声明 role executor_reviewer@05 显式登记（「已登记
+	// 世界」模拟）。
+	if _, _, err := st.RegisterRole(projectID, col05, "executor_reviewer", "", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatalf("预登记 executor_reviewer 失败: %v", err)
+	}
 	if _, err := st.UpsertSession(projectID, col05, "executor-B", "executor"); err != nil {
 		t.Fatalf("预注册回执方会话失败: %v", err)
 	}
@@ -2020,7 +2036,14 @@ func TestHistoryFilters(t *testing.T) {
 // 定向到无主格子使并发压测聚焦 seq 取号面，不受 role 规约闸拦截）。
 func TestConcurrentSend20(t *testing.T) {
 	h, st := newTestEnv(t)
-	seedProjectColumn(t, st, "p-a", store.ProjectStatusActive, authCol, store.ColumnStatusActive)
+	projectID, col05 := seedProjectColumn(t, st, "p-a", store.ProjectStatusActive, authCol, store.ColumnStatusActive)
+	// M-55 双校验适配：发送方轮换 role+投递目标格全部显式登记（「已登记世界」
+	// 模拟——并发压测聚焦 seq 取号面，不测未登记拒绝）。
+	for _, regRole := range []string{"executor_reviewer", "executor_tester", "executor_duty"} {
+		if _, _, err := st.RegisterRole(projectID, col05, regRole, "", "2026-01-01T00:00:00Z"); err != nil {
+			t.Fatalf("预登记 %s 失败: %v", regRole, err)
+		}
+	}
 
 	const n = 20
 	roles := []string{"executor", "executor_reviewer", "executor_tester"} // role 不枚举硬校验（§3.2 表 3 注）

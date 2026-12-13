@@ -86,11 +86,16 @@ func runSend(ctx context.Context, args []string, serverOverride string) int {
 			"[--mirror-root <路径>] "+identityUsage)
 	var id identityFlags
 	var toRole, toSession, toProject, toColumn, level, bodyFlag, mirrorRoot string
-	var bus, noMirror, asJSON, dryRun bool
+	var bus, noMirror, asJSON, dryRun, allowNew bool
 	registerCommonFlags(fs, &id)
 	// b2-T6/T8：--to-role 描述改写（--column 是身份声明兼投递落点的警示进帮助
 	// 面），--to-column flag 直连暴露（M-43①）。
 	fs.StringVar(&toRole, "to-role", "", "定向：发到 --to-column 栏目（缺省=发送方 --column 同栏）的该角色（三选一）——--column 是身份声明兼投递落点，改它=把自己注册进目标栏（一格一人红线，自锁 409）")
+	// M-55（task-target-register T3）：--allow-new 显式强投——目标 role 该栏从未
+	// 出现时默认 404 target_not_found（错名当场 4xx+近邻候选），本 flag 显式跳过
+	// 校验直投（预派场景正路=总控先 role register 登记再发令；allow-new=兜底
+	// 不猜不回退，语义=「我确认要新建此格」）。
+	fs.BoolVar(&allowNew, "allow-new", false, "显式强投：目标 role 未登记时跳过 target_not_found 校验直投（确认新建此格；预派场景正路=总控先 role register）")
 	fs.BoolVar(&bus, "bus", false, "总线模式：全栏目总控可见（三选一）")
 	fs.StringVar(&toSession, "to-session", "", "会话对话：发到该会话的对话流（三选一）")
 	fs.StringVar(&toProject, "to-project", "", "跨项目：发到该项目的目标会话/角色（仅与 --to-role/--to-session 组合）")
@@ -100,7 +105,7 @@ func runSend(ctx context.Context, args []string, serverOverride string) int {
 	fs.BoolVar(&noMirror, "no-mirror", false, "跳过镜像双写（仅故障演练/测试用；默认必须双写）")
 	fs.BoolVar(&dryRun, "dry-run", false, "目标解析预览：解析目标输出全貌后不发送（零网络零落库，b4-T1）")
 	fs.BoolVar(&asJSON, "json", false, "机器可读 JSON 输出（与 #9 响应同构）")
-	fs.StringVar(&mirrorRoot, "mirror-root", "", "镜像根目录覆盖（缺省=当前工作目录，B2-T1）")
+	fs.StringVar(&mirrorRoot, "mirror-root", "", "镜像根目录覆盖（恒最高优先；缺省=向上探测 git 根落 <git根>/.aiteam/，未命中回落当前工作目录）")
 	if proceed, exit := parseFlags(fs, args); !proceed {
 		return exit
 	}
@@ -163,17 +168,26 @@ func runSend(ctx context.Context, args []string, serverOverride string) int {
 		return 0
 	}
 
-	// 镜像根解析前置（B2-T1 推荐口径：镜像根默认=当前工作目录，--mirror-root
-	// 显式覆盖）。仅默认双写且未显式覆盖时才调 Getwd。之所以前移到本地校验
-	// 段：若推迟到 POST 成功之后，Getwd 失败会落在「消息已入库但无 seq 可供
-	// 补行」的半成功态，用户照 stderr 重试即产生服务端重复消息；前移后 POST
-	// 成功路径不含任何可失败的环境探测，此处失败时消息尚未发送，修复工作
-	// 目录后重试安全。
+	// 镜像根解析前置（B2-T1 口径 + M-54③ 三态链，task-m54-watch-enhance T3）：
+	// --mirror-root 显式覆盖恒最高优先 > 缺省时 git 根探测（FindGitRoot 从 CWD
+	// 向上找 .git，命中落 <git根>/.aiteam/ 惯例位——对家实战「镜像行散落各子目录
+	// 工作区」根治面：审计追加型，新行新位置旧行原地不动零迁移）> 未命中回落
+	// CWD（B2-T1 原行为，仓库外目录形态零变化）。仅默认双写且未显式覆盖时才
+	// 探测。之所以前移到本地校验段：若推迟到 POST 成功之后，Getwd 失败会落在
+	// 「消息已入库但无 seq 可供补行」的半成功态，用户照 stderr 重试即产生服务端
+	// 重复消息；前移后 POST 成功路径不含任何可失败的环境探测，此处失败时消息
+	// 尚未发送，修复工作目录后重试安全。
 	root := mirrorRoot
 	if !noMirror && root == "" {
-		if root, err = os.Getwd(); err != nil {
+		cwd, cwdErr := os.Getwd()
+		if cwdErr != nil {
 			// Getwd 失败属运行环境异常（非参数错、非服务端错）→ 未知内部错误退 1。
-			return fail(fmt.Errorf("定位镜像根目录失败（消息未发送，修复工作目录后重试）: %w", err))
+			return fail(fmt.Errorf("定位镜像根目录失败（消息未发送，修复工作目录后重试）: %w", cwdErr))
+		}
+		if gitRoot, ok := mirror.FindGitRoot(cwd); ok {
+			root = gitRoot
+		} else {
+			root = cwd
 		}
 	}
 
@@ -215,6 +229,9 @@ func runSend(ctx context.Context, args []string, serverOverride string) int {
 		"target": target.requestBody(ident),
 		"level":  level,
 		"body":   body,
+	}
+	if allowNew {
+		payload["allow_new"] = true
 	}
 	var resp sendMessageData
 	if err := c.Do(ctx, http.MethodPost, "/api/v1/messages", payload, &resp); err != nil {

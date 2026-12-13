@@ -47,6 +47,11 @@ const (
 	AuditColumnUnarchive  = "column.unarchive"
 )
 
+// AuditRoleRegister 会话格预登记留痕（M-55，task-target-register T1，随写入侧
+// 定义追加）：格=预登记资源（role_registry 迁移 v6），登记类动作全留痕（AC2.4
+// 惯例；对称 column.register 命名法）。
+const AuditRoleRegister = "role.register"
+
 // AuditBoardMessage 看板唯一写口 #24 的消息留痕（§3.2 审计枚举，B5-1 随写入侧
 // 定义）：看板无会话身份（sender_session_id=0 系统动作），审计是看板发送唯一
 // 的操作者归因面。

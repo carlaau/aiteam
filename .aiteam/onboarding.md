@@ -27,6 +27,7 @@
 挂哨兵待命（纯传呼机）：
 aiteam watch --project <项目code> --column <栏目号> --session <总控会话名> --role controller
 派工（定向写入执行者专属信箱格）：aiteam send --project <项目code> --column <栏目号> --session <总控会话名> --role controller --to-role executor_A --level important --body "<开工令：做什么/验收口径>"
+身份声明被拒（role_not_registered）=你的格未预登记→找总控执行 aiteam role register 登记后再开工，勿自行换名（错名新格已被双端校验拦截，静默建格幽灵格已根治）
 哨兵与分级响应纪律见 .aiteam/onboarding.md「哨兵与值守纪律」节（AGENTS.md 的 aiteam 区块一句话引导至该文件）。
 ```
 
@@ -42,6 +43,7 @@ aiteam watch --project <项目code> --column <栏目号> --session <总控会话
 挂哨兵待命（开窗≠开工——开工唯一定义=收到总控开工令；纯传呼机）：
 aiteam watch --project <项目code> --column <栏目号> --session <执行者A会话名> --role executor_A
 完成或受阻回报：aiteam send --project <项目code> --column <栏目号> --session <执行者A会话名> --role executor_A --to-role controller --level important --body "<回执：做了什么/需要什么>"
+身份声明被拒（role_not_registered）=你的格未预登记→找总控执行 aiteam role register 登记后再开工，勿自行换名（错名新格已被双端校验拦截，静默建格幽灵格已根治）
 哨兵与分级响应纪律见 .aiteam/onboarding.md「哨兵与值守纪律」节（AGENTS.md 的 aiteam 区块一句话引导至该文件）。
 ```
 
@@ -55,6 +57,7 @@ aiteam watch --project <项目code> --column <栏目号> --session <执行者A�
 挂哨兵待命（开窗≠开工——开工唯一定义=收到总控开工令；纯传呼机）：
 aiteam watch --project <项目code> --column <栏目号> --session <执行者B会话名> --role executor_B
 完成或受阻回报：aiteam send --project <项目code> --column <栏目号> --session <执行者B会话名> --role executor_B --to-role controller --level important --body "<回执：做了什么/需要什么>"
+身份声明被拒（role_not_registered）=你的格未预登记→找总控执行 aiteam role register 登记后再开工，勿自行换名（错名新格已被双端校验拦截，静默建格幽灵格已根治）
 哨兵与分级响应纪律见 .aiteam/onboarding.md「哨兵与值守纪律」节（AGENTS.md 的 aiteam 区块一句话引导至该文件）。
 ```
 
@@ -68,6 +71,7 @@ aiteam watch --project <项目code> --column <栏目号> --session <执行者B�
 挂哨兵待命（开窗≠开工——开工唯一定义=收到总控开工令；纯传呼机）：
 aiteam watch --project <项目code> --column <栏目号> --session <执行者C会话名> --role executor_C
 完成或受阻回报：aiteam send --project <项目code> --column <栏目号> --session <执行者C会话名> --role executor_C --to-role controller --level important --body "<回执：做了什么/需要什么>"
+身份声明被拒（role_not_registered）=你的格未预登记→找总控执行 aiteam role register 登记后再开工，勿自行换名（错名新格已被双端校验拦截，静默建格幽灵格已根治）
 哨兵与分级响应纪律见 .aiteam/onboarding.md「哨兵与值守纪律」节（AGENTS.md 的 aiteam 区块一句话引导至该文件）。
 ```
 
@@ -102,10 +106,11 @@ aiteam watch --project <项目code> --column <栏目号> --session <执行者C�
 3. watch=纯传呼机：`aiteam watch` 不带 --max-wait 默认无限等，响铃（命中即退出）才返回，静默期零输出
 4. 哨兵常挂（消费端适配前置）：干活中也挂——值守与工作并行，不因开工而摘哨；挂法前提=命中有会反应的消费端（宿主后台任务退出通知/人在终端/--on-hit 钩子），无消费端的分离式挂法（无人读的日志/nohup）=哑炮，禁用
 5. 响铃即 poll：`aiteam poll` 拉信箱后按 level 分级响应——block=立即停手处理；important=当前原子步骤完成后处理；normal=本轮干完统一处理
-6. 立即重挂：处理完毕立即重挂 watch（watch 一次性——命中即消耗，不重挂=哨兵离岗）
+6. 立即重挂：处理完毕立即重挂 watch（watch 一次性——命中即消耗，不重挂=哨兵离岗）；收到退出通知先辨退出码——exit 0=命中退出才重挂，exit 5=活哨兵在岗退让（零动作勿重挂，重挂即死循环：退让→秒退→再通知）
 7. watchdog 分工：进程级健康巡检归 aiteam 官方仓 scripts/watchdog.sh，不唤醒会话
 8. 恢复/接手场景重挂：会话压缩续接、窗口重开、接手他人会话后——第一动作=poll 核欠账 + `aiteam watch --force` 重挂，不信任既有哨兵（ping 新鲜度≠输出通道可信：旧哨兵的响铃输出随旧宿主失联=哑炮变体；挤掉它零损失）
 9. --force 单窗单发：同坐标重挂/接管只发一次 --force——重试、双窗并行、宿主任务重启后再挂都会互相顶替（被顶替方 poll 404 退位退出，自诊断文案会指认现持有者）；watch 哨兵=静默零 token 值守正路（命中才消耗宿主），宿主定时器/CronCreate 轮询属转移通知环节的兜底形态，非必要不挂。
+10. 发信一律落信箱格：一切通讯（派工/锁令/回执/通报/问询）用 `aiteam send --to-role <角色>` 落格——唯一正路（持久兜底+哨兵可感知+板上审计异步零打扰）；宿主会话直投（SendToSession 等）仅用户明确授权才用（目标窗回合出错态会进挂起队列需用户手动放行）；`--to-session` chat 域不作发信主路（消费语义不同仅特殊定点场景）。poll 只检索不消位点——处理毕显式 `aiteam ack --seq <n>` 清账（欠账不清=哨兵重复误命中）。
 
 ### keeper 接入（无人值守形态，可选）
 
@@ -137,5 +142,22 @@ aiteam watch --project <项目code> --column <栏目号> --session <执行者C�
 
 - 辅助面说明：status 观察的哨兵属主=辅助参考、不可作判定依据——keeper 代挂哨兵与坐标同 session 名，属主显示为自身会话名，人机不可辨
 <!-- aiteam:end -->
+
+## hook 观测层（zcode 宿主 hook，可选）
+
+<!-- 区间外扩展节（v0.5.2 Phase 1 起，重跑 init 不清）：Stop 回合边界心跳+哨兵自愈补挂+PostToolUse 动作留痕；配置样例与排障详见 aiteam 官方仓 docs/keeper部署运维.md §十。未配置 hooks 的项目本节不适用——照「哨兵与值守纪律」既有条款履职。 -->
+
+配置法见 aiteam 官方仓 `docs/keeper部署运维.md` §十：项目级 `.zcode/config.json`（带信任门）或用户级 `~/.zcode/cli/config.json` 的 `hooks.events`（免门），hook 命令内联身份四参（每坐标一行），命令用 aiteam 绝对路径 `~/.aiteam/aiteam` 惯例。四要素：
+
+1. **心跳**：Stop hook（每回合结束触发）写心跳文件 `~/.aiteam/heartbeat/aiteam_05_<会话名>_<角色>.json`——mtime 即活跃时刻，窗活跃可观测（总控窗/看板直接读该文件判活跃，零 serve 端点）。
+2. **自愈**：hook 心跳时查本坐标哨兵态，无活哨兵自动补挂 watch（serve 不可达降级跳过属预期，不顶替既有哨兵）。
+3. **动作流**：PostToolUse（matcher `Write|Edit|Bash`）写事件文件 `<工作区根>/.aiteam/events.jsonl`——关键动作留痕，不增信箱噪音（看板 Phase 3 读）。
+4. **信任门**：项目级 hooks 首次生效需用户在宿主确认信任 workspace hooks；用户级免门；事件键严格按 7 事件全集拼写（写错整份配置失效）。
+
+## MCP 挂载（宿主原生工具形态，可选）
+
+<!-- 区间外扩展节（v0.5.2 Phase 2 起，重跑 init 不清）：宿主把 aiteam 四命令挂为原生 MCP 工具；挂载配置样例详见 aiteam 官方仓 README「aiteam MCP server」节。未挂载 MCP 的项目本节不适用——照五命令 CLI 形态履职。 -->
+
+宿主已挂载 aiteam MCP server 时：`aiteam_send`/`aiteam_poll`/`aiteam_ack`/`aiteam_status` 四工具与同名 CLI 命令等价（身份四参=挂载参数即默认身份，显式传覆盖）；`watch` 哨兵无工具形态，值守纪律仍走 CLI。协议面速记：`-32602`=参数缺漏（补参重调）；工具结果 `isError:true`=serve 拒绝/不可达（文案与 CLI 同源）。配置法：zcode=`mcp.servers`、claude code/cursor=`mcpServers`，`command` 用 aiteam 绝对路径惯例。装 aiteam 插件（zcode 插件市场，本仓 `plugins/` 本地市场件）形态=四工具+桌面看板面板两合一步到位——面板数据走 app-only 三工具（`aiteam_panel_*`，模型不可见勿寻调），hooks 不随插件装（值守仍走 CLI/手配通道）。
 
 <!-- 本文件由 aiteam init 播种：重跑 init 不覆盖（已存在即整文件跳过，区间外自行扩展的内容不会清除，但也不会随版本更新）；升级=手动删除本文件后重跑 init 重新播种。 -->

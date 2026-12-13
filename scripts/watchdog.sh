@@ -21,13 +21,43 @@
 # 身份: 默认 --project aiteam --column 05 --session watchdog --role executor_watchdog
 #       （role 走 executor_<标识> 形态占一格；跨项目用 WD_PROJECT/WD_COLUMN/
 #        WD_SESSION/WD_ROLE 环境变量覆盖；报警目标固定 controller）
+# 用法: scripts/watchdog.sh [间隔] [--project <code>]
+#   间隔: sleep 时长字面（默认 5m，如 1m/15m）
+#   --project <code>: 只核指定项目的会话失联面（跨项目共用一 serve 时免误报，
+#     M-54④；缺省=全项目行为不变）。过滤态计数口径=会话行自身 alive:false
+#     （sessions[].project 键序锚 grep——[§判定注]；嵌套哨兵行 alive 不计入，
+#     与缺省态全量计数口径的差异在此明示）。
 # CLI 探测: AITEAM_BIN 环境变量 → ~/.aiteam/aiteam(.exe) → PATH
 # 注: 判定用 grep 匹配 status --json 紧凑输出的 "alive":false 字面（同版本
-#   二进制字段顺序稳定；升级若变更输出结构需同步本脚本判定行）。
+#   二进制字段顺序稳定；升级若变更输出结构需同步本脚本判定行）。--project
+#   过滤态另锚 sessions 元素键序 "id"→"project"→…"alive"（statusSession 序
+#   列化序；[^{}]* 不跨对象边界=嵌套哨兵行不计）。
 # =============================================================================
 set -u
 
-INTERVAL="${1:-5m}"
+# 参数解析（M-54④）：[间隔] 位置参数与 --project <code>（两序皆容——间隔在前或
+# --project 在前均可）；缺省间隔 5m、缺省全项目（PROJECT_FILTER 空=零过滤原行为）。
+INTERVAL=""
+PROJECT_FILTER=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --project)
+      PROJECT_FILTER="${2:?--project 需要项目 code 值}"
+      shift 2
+      ;;
+    --project=*)
+      PROJECT_FILTER="${1#--project=}"
+      shift
+      ;;
+    *)
+      if [ -z "$INTERVAL" ]; then
+        INTERVAL="$1"
+      fi
+      shift
+      ;;
+  esac
+done
+INTERVAL="${INTERVAL:-5m}"
 if command -v "${AITEAM_BIN:-}" >/dev/null 2>&1; then
   BIN="$AITEAM_BIN"
 elif [ -x "$HOME/.aiteam/aiteam.exe" ]; then
@@ -61,7 +91,7 @@ report() { # $1=报警正文；发送失败仅 stderr 提示（需人工关注�
     || echo "watchdog: 报警发送失败（服务不可达？）: $1" >&2
 }
 
-echo "watchdog 启动：间隔=$INTERVAL 身份=$WD_SESSION@$WD_ROLE（常绿条件=间隔<心跳阈值，见头注）"
+echo "watchdog 启动：间隔=$INTERVAL 身份=$WD_SESSION@$WD_ROLE（常绿条件=间隔<心跳阈值，见头注）${PROJECT_FILTER:+ 失联面过滤=项目 $PROJECT_FILTER}"
 declare -A REPORTED=()   # 已报异常签名（去重；恢复健康即清）
 
 # 启动自检：间隔过大会让自身心跳老化标红（常绿语义破坏）——阈值取自服务端
@@ -90,11 +120,18 @@ while true; do
     continue
   fi
 
-  lost="$(printf '%s' "$out" | grep -o '"alive":false' | wc -l)"
+  # 失联计数（M-54④ 两形态）：过滤态按 sessions 元素键序锚 "id"→"project"→…"alive"
+  # 逐元素匹配（[^{}]* 不跨 { }，嵌套哨兵行 alive 不计入，只数会话行自身失联）；
+  # 缺省态=原全量计数逐字节不变（含嵌套哨兵行 alive 的既有口径）。
+  if [ -n "$PROJECT_FILTER" ]; then
+    lost="$(printf '%s' "$out" | grep -oE "\"id\":[0-9]+,\"project\":\"$PROJECT_FILTER\"[^{}]*\"alive\":false" | wc -l)"
+  else
+    lost="$(printf '%s' "$out" | grep -o '"alive":false' | wc -l)"
+  fi
   if [ "$lost" -gt 0 ]; then
     sig="sessions-lost"
     if [ -z "${REPORTED[$sig]:-}" ]; then
-      report "$lost 个会话心跳失联（阈值=服务端 heartbeat_timeout_sec；失联≠死亡，请 status --global 核实是待命闲置还是窗口已死）"
+      report "${PROJECT_FILTER:+项目 $PROJECT_FILTER }$lost 个会话心跳失联（阈值=服务端 heartbeat_timeout_sec；失联≠死亡，请 status --global 核实是待命闲置还是窗口已死）"
       REPORTED[$sig]=1
     fi
   else

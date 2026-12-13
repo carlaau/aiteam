@@ -69,6 +69,13 @@ func integRegisterColumn(t *testing.T, addr, code string) {
 			append(regIdentityArgs(), "--project", regAuthProject, "--code", code,
 				"--name", "集成栏目"+code), addr)
 	})
+	// M-55 双校验适配（task-target-register）：集成域预登记 executor 格（「已登记
+	// 世界」模拟——集成动线 send --to-role executor 全链在本域运行；role register
+	// 端点完全豁免，身份 role=executor 不会自锁）。
+	runWantCode(t, "role register executor@"+code, 0, func() int {
+		return runRoleRegister(context.Background(),
+			integArgs(regAuthProject, code, regAuthSession, "executor"), addr)
+	})
 }
 
 // integHistory 以任意身份域 GET #13 历史查询（send_test.go historyProbe 的跨域
@@ -237,6 +244,15 @@ func TestIntegrationConcurrentSendTwenty(t *testing.T) {
 		n      = 20 // 单轮并发数（AC5.2 冻结口径）
 		rounds = 2  // V1a 雏形多轮：重复压测下 seq 仍全局唯一
 	)
+
+	// M-55 双校验适配：发送方轮换变体 role+投递目标格 executor_duty 显式登记
+	// （「已登记世界」模拟——并发压测聚焦 seq 取号面）。
+	for _, regRole := range []string{"executor_reviewer", "executor_tester", "executor_duty"} {
+		runWantCode(t, "role register "+regRole, 0, func() int {
+			return runRoleRegister(context.Background(),
+				append(regIdentityArgs(), "--role", regRole), addr)
+		})
+	}
 
 	// 并发段 stdout/stderr 静默（DevNull 设备）：captureStdoutStderr 的全局
 	// os.Stdout 替换是串行假设，20 goroutine 无法各自捕获；退出码即 V1a 判定面

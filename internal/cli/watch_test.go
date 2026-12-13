@@ -496,10 +496,12 @@ func TestWatchSignalDuringRegister(t *testing.T) {
 }
 
 // TestWatchRegisterIdempotentAlive #14 幂等分叉（信箱 #12，审查修复 3）：注册响应
-// 200=同坐标已有活哨兵 → 「已有哨兵值班中」退 0，不进轮询循环、不 DELETE（哨兵在
-// 别人手里值班，注销是破坏行为——断言伪服务只收到注册这一个请求）。伪服务手写
-// {data} 包裹（与 types.WriteData 同形状）；201 新建路径由 TestWatchIntegrationHit
-// 端到端覆盖。
+// 200=同坐标已有活哨兵 → 「已有哨兵值班中」退 5（M-53 退让专属码——与命中退 0/
+// 顶替退位退 4 区分，AI「命中即重挂」纪律只认 exit 0，退让退 0 会诱导重挂死循环），
+// 诊断走 stderr 遗言（宿主后台完成通知只传 exit code 不传 stdout），不进轮询循环、
+// 不 DELETE（哨兵在别人手里值班，注销是破坏行为——断言伪服务只收到注册这一个请求）。
+// 伪服务手写 {data} 包裹（与 types.WriteData 同形状）；201 新建路径由
+// TestWatchIntegrationHit 端到端覆盖。
 func TestWatchRegisterIdempotentAlive(t *testing.T) {
 	var regCalls, otherCalls int
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -514,11 +516,14 @@ func TestWatchRegisterIdempotentAlive(t *testing.T) {
 	}))
 	t.Cleanup(ts.Close)
 
-	stdout, stderr := runWantCode(t, "watch 幂等命中活哨兵", 0, func() int {
+	stdout, stderr := runWantCode(t, "watch 幂等命中活哨兵", 5, func() int {
 		return runWatchCmd(context.Background(), regIdentityArgs(), ts.URL, nil)
 	})
-	if !strings.Contains(stdout, "已有哨兵值班中") {
-		t.Errorf("幂等命中输出 = %q，期望含「已有哨兵值班中」", stdout)
+	if !strings.Contains(stderr, "已有哨兵值班中") {
+		t.Errorf("幂等命中 stderr = %q，期望含「已有哨兵值班中」", stderr)
+	}
+	if !strings.Contains(stderr, "exit 5") {
+		t.Errorf("幂等命中 stderr = %q，期望含退让码语义句「exit 5」", stderr)
 	}
 	if regCalls != 1 {
 		t.Errorf("注册请求数 = %d，期望 1", regCalls)
@@ -526,8 +531,8 @@ func TestWatchRegisterIdempotentAlive(t *testing.T) {
 	if otherCalls != 0 {
 		t.Errorf("poll/DELETE 请求数 = %d，期望 0（幂等命中不进循环不注销）", otherCalls)
 	}
-	if stderr != "" {
-		t.Errorf("幂等命中 stderr = %q，期望空", stderr)
+	if stdout != "" {
+		t.Errorf("幂等命中 stdout = %q，期望空（诊断走 stderr 遗言）", stdout)
 	}
 }
 
@@ -617,6 +622,11 @@ func TestWatchHookHitExec(t *testing.T) {
 	}
 	if got := hookEnvValue(env, "AITEAM_HIT_LEVEL"); got != "important" {
 		t.Errorf("AITEAM_HIT_LEVEL = %q，期望首条 important", got)
+	}
+	// M-54①（task-m54-watch-enhance T1）：AITEAM_HIT_KIND=首条 kind 便捷键——
+	// 任务书点名 seq/kind/level 三便捷键齐备（kind 原先只在 HITS_JSON 数组内）。
+	if got := hookEnvValue(env, "AITEAM_HIT_KIND"); got != "direct" {
+		t.Errorf("AITEAM_HIT_KIND = %q，期望首条 direct", got)
 	}
 	if got, want := s.out.String(),
 		"HIT seq=885 level=important kind=direct target=controller\n"+
@@ -935,34 +945,38 @@ func watchRegStubServer(t *testing.T, respData string) (*httptest.Server, *strin
 }
 
 // TestWatchRegisterHolderDiagnostics b8-W2①（AC4 CLI 桩面）：200+holder → 诊断行
-// 「已有哨兵值班中（持有者=<会话名>，最后 ping Ns 前）——若为残留孤儿可 --force
-// 接管」退 0 不进循环；200 无 holder（旧服务端）→ 既有「已有哨兵值班中」回落。
+// 「已有哨兵值班中（持有者=<会话名>，最后 ping Ns 前）——…——若为残留孤儿可 --force
+// 接管」退 5（M-53 退让专属码）不进循环；200 无 holder（旧服务端）→ 既有「已有哨兵
+// 值班中」回落。两形态诊断均走 stderr 遗言+行内带退让码语义句。
 func TestWatchRegisterHolderDiagnostics(t *testing.T) {
 	t.Run("holder诊断行", func(t *testing.T) {
 		ts, _ := watchRegStubServer(t, `{"data":{"sentinel_id":7,"interval_sec":5,"holder":{"session":"watch-old","last_ping_at":"2026-10-02T13:00:00Z","age_sec":42}}}`)
 		t.Cleanup(ts.Close)
-		stdout, stderr := runWantCode(t, "watch 持有者诊断", 0, func() int {
+		stdout, stderr := runWantCode(t, "watch 持有者诊断", 5, func() int {
 			return runWatchCmd(context.Background(), regIdentityArgs(), ts.URL, nil)
 		})
-		want := "已有哨兵值班中（持有者=watch-old，最后 ping 42s 前）——若为残留孤儿可 --force 接管；若你是恢复/接手此会话（压缩续接/窗口重开），直接 --force——旧哨兵的输出通道已随旧宿主失联"
-		if !strings.Contains(stdout, want) {
-			t.Errorf("诊断输出 = %q，期望含 %q", stdout, want)
+		want := "已有哨兵值班中（持有者=watch-old，最后 ping 42s 前）——本进程退让退出（exit 5=活哨兵在岗零动作勿重挂）；若为残留孤儿可 --force 接管；若你是恢复/接手此会话（压缩续接/窗口重开），直接 --force——旧哨兵的输出通道已随旧宿主失联"
+		if !strings.Contains(stderr, want) {
+			t.Errorf("诊断 stderr = %q，期望含 %q", stderr, want)
 		}
-		if stderr != "" {
-			t.Errorf("诊断 stderr = %q，期望空", stderr)
+		if stdout != "" {
+			t.Errorf("诊断 stdout = %q，期望空（诊断走 stderr 遗言）", stdout)
 		}
 	})
 	t.Run("无holder回落旧行", func(t *testing.T) {
 		ts, _ := watchRegStubServer(t, `{"data":{"sentinel_id":7,"interval_sec":5}}`)
 		t.Cleanup(ts.Close)
-		stdout, _ := runWantCode(t, "watch 无 holder 回落", 0, func() int {
+		_, stderr := runWantCode(t, "watch 无 holder 回落", 5, func() int {
 			return runWatchCmd(context.Background(), regIdentityArgs(), ts.URL, nil)
 		})
-		if !strings.Contains(stdout, "已有哨兵值班中") {
-			t.Errorf("回落输出 = %q，期望含「已有哨兵值班中」", stdout)
+		if !strings.Contains(stderr, "已有哨兵值班中") {
+			t.Errorf("回落 stderr = %q，期望含「已有哨兵值班中」", stderr)
 		}
-		if strings.Contains(stdout, "持有者=") {
-			t.Errorf("回落输出 = %q，不应含持有者段（响应无 holder）", stdout)
+		if !strings.Contains(stderr, "exit 5") {
+			t.Errorf("回落 stderr = %q，期望含退让码语义句「exit 5」", stderr)
+		}
+		if strings.Contains(stderr, "持有者=") {
+			t.Errorf("回落 stderr = %q，不应含持有者段（响应无 holder）", stderr)
 		}
 	})
 	t.Run("负差回落旧行", func(t *testing.T) {
@@ -970,14 +984,14 @@ func TestWatchRegisterHolderDiagnostics(t *testing.T) {
 		// 误导观感，回落既有单行文案（与 CLI status 命中后缀/看板徽标负差防御同姿态）。
 		ts, _ := watchRegStubServer(t, `{"data":{"sentinel_id":7,"interval_sec":5,"holder":{"session":"watch-old","last_ping_at":"2026-10-02T13:00:00Z","age_sec":-3}}}`)
 		t.Cleanup(ts.Close)
-		stdout, _ := runWantCode(t, "watch 负差回落", 0, func() int {
+		_, stderr := runWantCode(t, "watch 负差回落", 5, func() int {
 			return runWatchCmd(context.Background(), regIdentityArgs(), ts.URL, nil)
 		})
-		if !strings.Contains(stdout, "已有哨兵值班中") {
-			t.Errorf("负差输出 = %q，期望含「已有哨兵值班中」", stdout)
+		if !strings.Contains(stderr, "已有哨兵值班中") {
+			t.Errorf("负差 stderr = %q，期望含「已有哨兵值班中」", stderr)
 		}
-		if strings.Contains(stdout, "持有者=") || strings.Contains(stdout, "-3s") {
-			t.Errorf("负差输出 = %q，不应拼持有者段（负差回落旧行）", stdout)
+		if strings.Contains(stderr, "持有者=") || strings.Contains(stderr, "-3s") {
+			t.Errorf("负差 stderr = %q，不应拼持有者段（负差回落旧行）", stderr)
 		}
 	})
 }
@@ -988,7 +1002,7 @@ func TestWatchForceFlagBody(t *testing.T) {
 	t.Run("force带键", func(t *testing.T) {
 		ts, regBody := watchRegStubServer(t, `{"data":{"sentinel_id":7,"interval_sec":5}}`)
 		t.Cleanup(ts.Close)
-		runWantCode(t, "watch --force body", 0, func() int {
+		runWantCode(t, "watch --force body", 5, func() int {
 			return runWatchCmd(context.Background(),
 				append(regIdentityArgs(), "--force"), ts.URL, nil)
 		})
@@ -999,7 +1013,7 @@ func TestWatchForceFlagBody(t *testing.T) {
 	t.Run("缺省无force键", func(t *testing.T) {
 		ts, regBody := watchRegStubServer(t, `{"data":{"sentinel_id":7,"interval_sec":5}}`)
 		t.Cleanup(ts.Close)
-		runWantCode(t, "watch 缺省 body", 0, func() int {
+		runWantCode(t, "watch 缺省 body", 5, func() int {
 			return runWatchCmd(context.Background(), regIdentityArgs(), ts.URL, nil)
 		})
 		if strings.Contains(*regBody, "force") {
@@ -1061,8 +1075,8 @@ func watchPollViaAPI(t *testing.T, addr string, id int64) int {
 }
 
 // TestWatchIntegrationHolderDiagnostics AC4 集成面：占位哨兵（API 注册后停 poll，
-// 行在 15s 阈值内）→ 新 watch 无 force：输出含持有者会话名+ping 年龄+接管指引，
-// rc=0 不进循环（不 DELETE——占位行原样在库）。
+// 行在 15s 阈值内）→ 新 watch 无 force：stderr 遗言含持有者会话名+ping 年龄+接管
+// 指引+退让码语义句，rc=5（M-53 退让专属码）不进循环（不 DELETE——占位行原样在库）。
 func TestWatchIntegrationHolderDiagnostics(t *testing.T) {
 	st, addr, delHits := startWatchTestServer(t)
 	placeholderID := watchRegisterViaAPI(t, addr)
@@ -1071,22 +1085,23 @@ func TestWatchIntegrationHolderDiagnostics(t *testing.T) {
 	stdout, stderr := captureStdoutStderr(t, func() {
 		code = runWatchAsync(t, regIdentityArgs(), addr)
 	})
-	if code != 0 {
-		t.Fatalf("watch 幂等命中退出码 = %d（stderr: %q），期望 0", code, stderr)
+	if code != 5 {
+		t.Fatalf("watch 幂等命中退出码 = %d（stderr: %q），期望 5", code, stderr)
 	}
 	for _, want := range []string{
 		"已有哨兵值班中",
 		"持有者=" + regAuthSession,
 		"最后 ping ",
 		"若为残留孤儿可 --force 接管",
+		"exit 5=活哨兵在岗零动作勿重挂",
 	} {
-		if !strings.Contains(stdout, want) {
-			t.Errorf("诊断输出 = %q，期望含 %q", stdout, want)
+		if !strings.Contains(stderr, want) {
+			t.Errorf("诊断 stderr = %q，期望含 %q", stderr, want)
 		}
 	}
-	// 不进循环锚：幂等命中不轮询——输出不得出现 HIT 行（命中即进循环的证据行）。
+	// 不进循环锚：幂等命中不轮询——stdout 不得出现 HIT 行（命中即进循环的证据行）。
 	if strings.Contains(stdout, "HIT") {
-		t.Errorf("诊断输出 = %q，不应进入轮询循环（出现 HIT 行）", stdout)
+		t.Errorf("诊断 stdout = %q，不应进入轮询循环（出现 HIT 行）", stdout)
 	}
 	if *delHits != 0 {
 		t.Errorf("DELETE 到达次数 = %d，期望 0（幂等命中不注销他人哨兵）", *delHits)

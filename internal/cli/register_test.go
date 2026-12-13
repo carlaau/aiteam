@@ -14,6 +14,7 @@ import (
 	"aiteam/internal/config"
 	"aiteam/internal/server"
 	"aiteam/internal/store"
+	"aiteam/internal/types"
 )
 
 // 登记命令族 CLI 测试（B1-8，in-process 端到端）：真 store + 真 server 挂
@@ -56,6 +57,21 @@ func startRegTestServer(t *testing.T, extraProjects ...string) string {
 		if _, _, err := st.CreateColumnWithAudit(project, store.Column{Code: regAuthColumn, Name: colName},
 			store.AuditEntry{Action: store.AuditColumnRegister, Detail: "{}"}); err != nil {
 			t.Fatalf("seed 项目 %s 栏目 %s 失败: %v", project, regAuthColumn, err)
+		}
+		// M-55 双校验适配（task-target-register）：seed 栏目预登记 executor 格
+		// （「已登记世界」模拟——集成/CLI 动线的 send --to-role executor 在本域
+		// 运行；controller 身份走豁免零登记需求）。store 直插域无 CLI 命令面，
+		// RegisterRole 直登记同语义。
+		var projID, colID int64
+		if err := st.DB.QueryRow(`SELECT id FROM projects WHERE code = ?`, project).Scan(&projID); err != nil {
+			t.Fatalf("seed 查询项目 id 失败: %v", err)
+		}
+		if err := st.DB.QueryRow(`SELECT id FROM columns WHERE project_id = ? AND code = ?`,
+			projID, regAuthColumn).Scan(&colID); err != nil {
+			t.Fatalf("seed 查询栏目 id 失败: %v", err)
+		}
+		if _, _, err := st.RegisterRole(projID, colID, "executor", "", types.NowUTC()); err != nil {
+			t.Fatalf("seed 预登记 executor 格失败: %v", err)
 		}
 	}
 	seedDomain(regAuthProject, "引导项目", "引导栏目")

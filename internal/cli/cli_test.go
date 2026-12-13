@@ -44,6 +44,7 @@ func startTokenEnabledServer(t *testing.T, token string) string {
 		store.AuditEntry{Action: store.AuditColumnRegister, Detail: "{}"}); err != nil {
 		t.Fatalf("seed 引导栏目失败: %v", err)
 	}
+	seedExecutorRole(t, st, regAuthProject, regAuthColumn) // M-55 双校验适配
 	return ts.URL
 }
 

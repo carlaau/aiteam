@@ -633,6 +633,10 @@ func TestSendBusMisuseHint(t *testing.T) {
 	addr := startRegTestServer(t)
 	root := t.TempDir()
 	ctx := context.Background()
+	// M-55 双校验适配：声明 role executor_A 变体显式登记（「已登记世界」模拟）。
+	runWantCode(t, "role register executor_A", 0, func() int {
+		return runRoleRegister(ctx, append(regIdentityArgs(), "--role", "executor_A"), addr)
+	})
 
 	// ① executor_A（带后缀形态）发 bus：rc=0（bus 发送本身合法，服务端无角色
 	// 闸）+ stderr 恰一行 spec 原文提示（成功路径 stderr 本零输出，提示行=唯一
@@ -1050,6 +1054,10 @@ func TestSendSessionAmbiguityHint(t *testing.T) {
 	addr := startRegTestServer(t)
 	root := t.TempDir()
 	ctx := context.Background()
+	// M-55 双校验适配：声明 role executor_A 变体显式登记（「已登记世界」模拟）。
+	runWantCode(t, "role register executor_A", 0, func() int {
+		return runRoleRegister(ctx, append(regIdentityArgs(), "--role", "executor_A"), addr)
+	})
 	dead := closedServerAddr(t)
 	// 预注册 chat 目标会话（实发面①~④需要——chat 目标会话须已注册 §2.2 #9；
 	// executor_A 本身是合法会话名，注册后才有「发送照常成功」可断言）。
@@ -1325,4 +1333,83 @@ func TestImportPurity(t *testing.T) {
 		t.Errorf("AC13.3 违规：server/store import 树含非白名单包（若 go.mod require 已合法变更，请同步本测试白名单清单）:\n%s",
 			strings.Join(violations, "\n"))
 	}
+}
+
+// TestSendMirrorGitRootProbe M-54③ E2E 三态（task-m54-watch-enhance T3）：缺省
+// 镜像根解析链三态——①CWD 在 git 仓内=探测命中落 <git根>/.aiteam/ 惯例位（对家
+// 「镜像行散落子目录工作区」根治面）；②CWD 在仓库外=回落 CWD（B2-T1 原行为零
+// 变化）；③--mirror-root 显式指定恒最高优先（git 根在也让位）。真 chdir 走
+// os.Getwd 探测链（chdirForTest 手写等价物，t.Cleanup 还原——同包测试零
+// t.Parallel 安全）。
+func TestSendMirrorGitRootProbe(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("git根命中落惯例位", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+			t.Fatalf("预置 .git 失败: %v", err)
+		}
+		deep := filepath.Join(root, "pkg", "sub")
+		if err := os.MkdirAll(deep, 0o755); err != nil {
+			t.Fatalf("预置嵌套子目录失败: %v", err)
+		}
+		chdirForTest(t, deep)
+		var hits int
+		var lastBody string
+		addr := sendToColumnStubServer(t, &hits, &lastBody)
+		runWantCode(t, "git根命中", 0, func() int {
+			return runSend(ctx, append(regIdentityArgs(),
+				"--to-role", "executor", "--body", "git根镜像"), addr)
+		})
+		lines := readMirrorLines(t, sendMirrorPath(root, regAuthProject, regAuthColumn))
+		if len(lines) != 2 { // 头注释+1 条消息
+			t.Fatalf("git 根镜像应 2 行，实际 %d: %q", len(lines), lines)
+		}
+		if _, err := os.Stat(sendMirrorPath(deep, regAuthProject, regAuthColumn)); !os.IsNotExist(err) {
+			t.Errorf("CWD 子目录不应落镜像文件（探测命中应上收到 git 根）")
+		}
+	})
+
+	t.Run("未命中回落CWD", func(t *testing.T) {
+		root := t.TempDir() // 零 .git 形态
+		chdirForTest(t, root)
+		var hits int
+		var lastBody string
+		addr := sendToColumnStubServer(t, &hits, &lastBody)
+		runWantCode(t, "未命中回落", 0, func() int {
+			return runSend(ctx, append(regIdentityArgs(),
+				"--to-role", "executor", "--body", "CWD 回落镜像"), addr)
+		})
+		lines := readMirrorLines(t, sendMirrorPath(root, regAuthProject, regAuthColumn))
+		if len(lines) != 2 {
+			t.Fatalf("CWD 回落镜像应 2 行，实际 %d: %q", len(lines), lines)
+		}
+	})
+
+	t.Run("mirror-root恒优先", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+			t.Fatalf("预置 .git 失败: %v", err)
+		}
+		deep := filepath.Join(root, "pkg")
+		if err := os.MkdirAll(deep, 0o755); err != nil {
+			t.Fatalf("预置子目录失败: %v", err)
+		}
+		other := t.TempDir()
+		chdirForTest(t, deep)
+		var hits int
+		var lastBody string
+		addr := sendToColumnStubServer(t, &hits, &lastBody)
+		runWantCode(t, "显式恒优先", 0, func() int {
+			return runSend(ctx, append(regIdentityArgs(),
+				"--to-role", "executor", "--body", "显式覆盖镜像", "--mirror-root", other), addr)
+		})
+		lines := readMirrorLines(t, sendMirrorPath(other, regAuthProject, regAuthColumn))
+		if len(lines) != 2 {
+			t.Fatalf("--mirror-root 显式根镜像应 2 行，实际 %d: %q", len(lines), lines)
+		}
+		if _, err := os.Stat(sendMirrorPath(root, regAuthProject, regAuthColumn)); !os.IsNotExist(err) {
+			t.Errorf("git 根不应落镜像（显式 --mirror-root 恒最高优先）")
+		}
+	})
 }

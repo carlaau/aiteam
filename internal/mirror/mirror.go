@@ -74,6 +74,27 @@ func SanitizeBody(body string) string {
 	return s
 }
 
+// FindGitRoot 从 start 向上逐级探测 git 仓库根（M-54③，task-m54-watch-enhance
+// T3）：每级以 .git 条目存在性为锚——目录（普通仓）与单文件（worktree/submodule
+// 挂载形态，内容为 gitdir 指针）均算命中；命中即返回该级路径（中途一级命中不再
+// 上探——就近仓根原则）；到卷根（父目录不再变化）仍未命中返回 ok=false，调用方
+// 回落既有行为（send 镜像根=CWD）。零外部依赖：手动逐级 os.Stat，不 spawn git
+// 子进程（候裁 c 定案——零依赖倾向+路径语义完全可控，git rev-parse 的 --show-
+// torn-prefix 等边界无需引入）。
+func FindGitRoot(start string) (string, bool) {
+	cur := start
+	for {
+		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
+			return cur, true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur { // 卷根：Dir 不再变化（windows 盘根/unix /）
+			return "", false
+		}
+		cur = parent
+	}
+}
+
 // Append 向 <root>/.aiteam/mirror-<项目code>-<栏目code>.md 追加一行（§8.3
 // 写入时序第 2 步）。root 为发送方 git 仓库根；.aiteam 目录缺失时自动创建；
 // 文件首次创建（打开后 size=0）时随同写入头注释行。写入为

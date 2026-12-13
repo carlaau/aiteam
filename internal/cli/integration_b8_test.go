@@ -93,6 +93,19 @@ func seedB8Domain(t *testing.T, dbPath string) {
 		store.AuditEntry{Action: store.AuditColumnRegister, Detail: "{}"}); err != nil {
 		t.Fatalf("seed 引导栏目失败: %v", err)
 	}
+	// M-55 双校验适配（task-target-register）：集成域预登记 executor 格（「已登记
+	// 世界」模拟——store 直插域无 CLI 命令面，RegisterRole 直登记同语义）。
+	var projID, colID int64
+	if err := st.DB.QueryRow(`SELECT id FROM projects WHERE code = ?`, b8IntProject).Scan(&projID); err != nil {
+		t.Fatalf("查询引导项目 id 失败: %v", err)
+	}
+	if err := st.DB.QueryRow(`SELECT id FROM columns WHERE project_id = ? AND code = ?`,
+		projID, b8IntColumn).Scan(&colID); err != nil {
+		t.Fatalf("查询引导栏目 id 失败: %v", err)
+	}
+	if _, _, err := st.RegisterRole(projID, colID, b8IntRole, "", types.NowUTC()); err != nil {
+		t.Fatalf("seed 预登记 %s 格失败: %v", b8IntRole, err)
+	}
 }
 
 // b8IntEnv 集成用例子进程环境：AITEAM_SERVER（CLI 查找链 env 级）+ AITEAM_* 身份

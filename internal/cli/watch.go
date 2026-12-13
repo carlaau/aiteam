@@ -151,11 +151,13 @@ const watchHookTimeout = 10 * time.Second
 // 同值无害）。
 const watchHookTimeoutIOGrace = 500 * time.Millisecond
 
-// watchHookEnvKeys 钩子注入键集合（b8-W1，质量审查修 1）：父环境底座过滤面。
+// watchHookEnvKeys 钩子注入键集合（b8-W1，质量审查修 1；M-54① 增 KIND）：父环境
+// 底座过滤面。
 var watchHookEnvKeys = map[string]bool{
 	"AITEAM_HITS_JSON": true,
 	"AITEAM_HIT_SEQ":   true,
 	"AITEAM_HIT_LEVEL": true,
+	"AITEAM_HIT_KIND":  true,
 }
 
 // environWithoutHookKeys 剔除 os.Environ 底座中的三个注入键：同名键一律让位注入值
@@ -210,15 +212,16 @@ func watchHookRunner(errW io.Writer, timeout time.Duration) func(ctx context.Con
 	}
 }
 
-// watchHookEnv 命中钩子环境变量注入面（b8-W1）：AITEAM_HITS_JSON=全量命中 JSON
-// 数组（watchHit 直接 marshal——b7 的 kind/target_role 键格式零变化）；
-// AITEAM_HIT_SEQ / AITEAM_HIT_LEVEL=首条便捷键（本函数仅 hits 非空路径进入，
-// [0] 取值安全）。marshal 失败分支实际不可达（字段全为 int/string），守恒编译器
-// 边界——HITS_JSON 缺席但便捷键仍在。
+// watchHookEnv 命中钩子环境变量注入面（b8-W1；M-54① 增 KIND 便捷键）：AITEAM_
+// HITS_JSON=全量命中 JSON 数组（watchHit 直接 marshal——b7 的 kind/target_role
+// 键格式零变化）；AITEAM_HIT_SEQ / AITEAM_HIT_LEVEL / AITEAM_HIT_KIND=首条便捷
+// 键（本函数仅 hits 非空路径进入，[0] 取值安全）。marshal 失败分支实际不可达
+// （字段全为 int/string），守恒编译器边界——HITS_JSON 缺席但便捷键仍在。
 func watchHookEnv(hits []watchHit) []string {
 	env := []string{
 		"AITEAM_HIT_SEQ=" + strconv.FormatInt(hits[0].Seq, 10),
 		"AITEAM_HIT_LEVEL=" + hits[0].Level,
+		"AITEAM_HIT_KIND=" + hits[0].Kind,
 	}
 	if b, err := json.Marshal(hits); err == nil {
 		env = append(env, "AITEAM_HITS_JSON="+string(b))
@@ -347,7 +350,7 @@ func runWatchCmd(ctx context.Context, args []string, serverOverride string, sigC
 	fs.DurationVar(&interval, "interval", 5*time.Second, "轮询间隔时长（默认 5s，须满足 3×interval ≤ 服务端哨兵失活阈值）")
 	fs.DurationVar(&maxWait, "max-wait", 0, "最长等待时长（0=无限等；到时先注销再退 6）")
 	fs.BoolVar(&asJSON, "json", false, "命中时输出 JSON 摘要（缺省逐 hit 一行）")
-	fs.StringVar(&onHit, "on-hit", "", "命中后执行的钩子命令行（经 sh -c/cmd /c 执行，10s 超时强杀；命中数据经 AITEAM_HITS_JSON/AITEAM_HIT_SEQ/AITEAM_HIT_LEVEL 环境变量透出；钩子输出并入 stderr，失败不影响退出码）")
+	fs.StringVar(&onHit, "on-hit", "", "命中后执行的钩子命令行（经 sh -c/cmd /c 执行，10s 超时强杀；命中数据经 AITEAM_HITS_JSON/AITEAM_HIT_SEQ/AITEAM_HIT_LEVEL/AITEAM_HIT_KIND 环境变量透出；钩子输出并入 stderr，失败不影响退出码）")
 	fs.BoolVar(&force, "force", false, "显式接管：同坐标已有活哨兵时注销旧行并以新 id 接手值守（用于确认残留孤儿/自己旧进程；无占位时等同普通注册）")
 	if proceed, exit := parseFlags(fs, args); !proceed {
 		return exit
@@ -379,7 +382,8 @@ func runWatchCmd(ctx context.Context, args []string, serverOverride string, sigC
 	}()
 
 	// 注册（#14，状态分叉见 registerSentinel）：201=新建 → 进轮询循环；200=幂等
-	// 命中活哨兵（信箱 #12）→ 打印提示退 0，不进循环也不 DELETE——哨兵在别人手里
+	// 命中活哨兵（信箱 #12）→ 打印提示退 5（M-53 退让专属码——非命中非顶替），
+	// 不进循环也不 DELETE——哨兵在别人手里
 	// 值班，注销是破坏行为（b8-W2①：响应带 holder 时打印持有者诊断+--force 接管
 	// 指引，人判依据）。--interval 显式提供时带 body interval_sec（向上取整到
 	// 秒——服务端以整秒为粒度，亚秒间隔按 1s 建议；服务端 3×interval>失活阈值时
@@ -419,16 +423,21 @@ func runWatchCmd(ctx context.Context, args []string, serverOverride string, sigC
 		// b8-W2①：200 幂等命中——响应带 holder 且 age_sec 非负（新服务端）→ 持有者
 		// 诊断行（谁在值班、ping 多新鲜）+ 接管指引；负差（服务端钟回拨）回落既有
 		// 单行——「最后 ping -3s 前」误导观感，与 CLI status 命中后缀/看板徽标负差
-		// 防御同姿态；无 holder（旧服务端）→ 既有单行回落。各形态均退 0 不进循环
+		// 防御同姿态；无 holder（旧服务端）→ 既有单行回落。各形态均不进循环
 		// 不 DELETE（age 取响应值，CLI 不取本地时钟）。
+		// M-53（方案 A）：退出码 0→5 专属退让码（与命中退 0/顶替退位退 4 区分——
+		// AI 值守纪律「命中即重挂」只认 exit 0，退让退 0 与命中不可辨会诱导
+		// 重挂→退让秒退→再通知的死循环，实测三空回合）；诊断走 stderr 遗言
+		// （宿主后台任务完成通知只传 exit code 不传 stdout，stderr 才有终端与
+		// 重定向可见面），行内带退让码语义句。
 		if reg.Holder != nil && reg.Holder.AgeSec >= 0 {
-			fmt.Fprintf(os.Stdout,
-				"已有哨兵值班中（持有者=%s，最后 ping %ds 前）——若为残留孤儿可 --force 接管；若你是恢复/接手此会话（压缩续接/窗口重开），直接 --force——旧哨兵的输出通道已随旧宿主失联\n",
+			fmt.Fprintf(os.Stderr,
+				"已有哨兵值班中（持有者=%s，最后 ping %ds 前）——本进程退让退出（exit 5=活哨兵在岗零动作勿重挂）；若为残留孤儿可 --force 接管；若你是恢复/接手此会话（压缩续接/窗口重开），直接 --force——旧哨兵的输出通道已随旧宿主失联\n",
 				reg.Holder.Session, reg.Holder.AgeSec)
 		} else {
-			fmt.Fprintln(os.Stdout, "已有哨兵值班中")
+			fmt.Fprintln(os.Stderr, "已有哨兵值班中——本进程退让退出（exit 5=活哨兵在岗零动作勿重挂）")
 		}
-		return 0
+		return 5
 	}
 
 	// poll 路径（#15）：query 三参传目标信箱坐标（column/role/session——

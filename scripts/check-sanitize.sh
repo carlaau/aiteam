@@ -81,7 +81,12 @@ SELF_SCRIPT="scripts/check-sanitize.sh"
 #    find 全量扫描不辨 gitignore，对其豁免=扫界修正（运行态非入库内容），非
 #    内容豁免——入库文件仍全查。
 RUNTIME_MANAGED=".aiteam/keeper-managed.json"
-EXEMPT_FILES=("$SPEC_README" "$SELF_SCRIPT" "$RUNTIME_MANAGED")
+# ④ .zcode/config.json —— zcode 宿主 hook 观测层运行态配置（Phase 1 实装件）：
+#    .gitignore `.zcode/` 已界定不入库；hook 命令行须指 aiteam 可执行件真实
+#    绝对路径（运行功能必需不可占位化）。find 全量扫描不辨 gitignore，对其
+#    豁免=扫界修正（运行态非入库内容），非内容豁免——入库文件仍全查。
+RUNTIME_HOOKS=".zcode/config.json"
+EXEMPT_FILES=("$SPEC_README" "$SELF_SCRIPT" "$RUNTIME_MANAGED" "$RUNTIME_HOOKS")
 
 usage() {
   # 打印头注释块（自第 2 行起逐行打印 # 行，遇首个非注释代码行即止——对行号漂移免疫）

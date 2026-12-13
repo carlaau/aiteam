@@ -68,6 +68,15 @@ const (
 	CodeSessionAmbiguous      = "session_ambiguous"        // 多栏同名会话解析歧义（409，§2.4 409 族 additive 新码，b2/M-42）
 )
 
+// M-55 会话格预登记错误码（task-target-register T2/T3，§2.4 404 存在性族
+// additive 新码）：格=预登记资源（role_registry 迁移 v6）+双端校验——错名当场
+// 4xx+近邻候选，「静默建格幽灵格」与「静默收错格」两坑根治。404 不用 409 的
+// 理由与 target_session_not_found 同构：语义=「目标格未登记不存在」。
+const (
+	CodeRoleNotRegistered = "role_not_registered" // 声明端：身份 role 该栏从未出现（404，中间件心跳面）
+	CodeTargetNotFound    = "target_not_found"    // 投递端：direct 目标 role 该栏从未出现（404，send handler）
+)
+
 // B2-5 回执/历史错误码（§2.4 逐字面量）：#12 特有语义二码。already_recepted
 // 不设常量——端点表标注其 HTTP 表现为「200 幂等返回已有记录」，按 §2.1
 // 200=成功 data 形状响应（AC9.2「重复回执幂等不报错」），非 4xx/5xx 错误形状

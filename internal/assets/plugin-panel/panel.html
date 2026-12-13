@@ -1,0 +1,844 @@
+<!doctype html>
+<!-- aiteam 桌面看板面板（v0.5.2 Phase 3 T3，spec §3）。
+
+     交付形态：单文件静态 HTML+内联 CSS/JS（vanilla，零 npm 依赖零构建链零外部
+     资源引用——与仓内看板手写静态件同族），go:embed 编入 aiteam 二进制，
+     resources/read 以 text/html;profile=mcp-app 全文吐出（T2 契约）。
+
+     通信链=window.zcode 别名路（UI_PLUGIN.md「现有 window.zcode 页面」官方兼容
+     成员，零 SDK 打包），启动序四步（先注册后订阅防丢首推）：
+       ① 能力检查：hostCapabilities.experimental["zcode/resourceSubscribe"]
+         （别名路成员为 hostCapabilities 属性——官方 App 的 getHostCapabilities()
+         方法在别名路不存在，取等价属性，UI_PLUGIN.md 385 行）；
+         能力缺失=降级纯拉模式+顶部降级提示（数据仅在打开与手动刷新时更新）。
+       ② 注册通知处理器：onResourceUpdated(listener)（别名路成员；官方 App 的
+         setNotificationHandler() 在别名路不存在，取等价监听器）。
+       ③ 订阅：subscribeResource("ui://aiteam/panel.html")；订阅失败同样降级纯拉。
+       ④ callTool 拉初始数据：aiteam_panel_board / aiteam_panel_mailbox /
+         aiteam_panel_events 三 app-only 工具（internal/mcp/paneltools.go T2 契约）。
+     推送：notifications/resources/updated（uri=本面板）到达→防抖重拉三工具。
+     降级矩阵：
+       - window.zcode 不可用（非桌面宿主）=整体降级占位提示（面板依赖桌面宿主）；
+       - board/mailbox 工具 isError=true（serve 不可达，CLI fail 链路同源文案）=
+         区 A/区 B 降级提示，区 C 不受影响（本地 events.jsonl 直读）；
+       - events 工具 isError「事件源未定位」=区 C 未定位提示（T2 契约回落链）。
+     布局三分区+keeper 占位（spec §3.1）：区 A 板上态（#section-board）/区 B 信箱
+     （#section-mailbox）/区 C 事件流（#section-events，尾窗分页）/区 D keeper 回合
+     流占位（#section-keeper，纯前端「候 keeper 复活」——runs 查询端点缺，maintenance
+     M-46② 候办，不实现数据面）。
+     主题：桌面端在 <html> 预置 data-theme（首帧即正确主题，UI_PLUGIN.md 430 行）；
+     握手后以 hostContext.theme 为准，宿主状态变化经 subscribe(listener) 跟随；
+     无宿主时亮色缺省。界面文案简体中文（看板族惯例）。 -->
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>aiteam 看板</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --border: #d9dce1;
+    --text: #1f2328;
+    --muted: #6a737d;
+    --accent: #0969da;
+    --ok: #1a7f37;
+    --warn: #9a6700;
+    --err: #cf222e;
+    --chip: #eef1f4;
+  }
+  html[data-theme="dark"] {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --border: #30363d;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #58a6ff;
+    --ok: #3fb950;
+    --warn: #d29922;
+    --err: #f85149;
+    --chip: #21262d;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    margin: 0;
+    padding: 12px;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  header h1 { font-size: 1.05rem; margin: 0; }
+  .hdr-actions { display: flex; align-items: center; gap: 8px; }
+  .theme-tag { color: var(--muted); font-size: 12px; }
+  button {
+    font: inherit;
+    color: var(--text);
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 3px 10px;
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  select {
+    font: inherit;
+    color: var(--text);
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2px 4px;
+  }
+  .banner {
+    border: 1px solid var(--warn);
+    background: color-mix(in srgb, var(--warn) 10%, var(--panel));
+    color: var(--text);
+    border-radius: 6px;
+    padding: 6px 10px;
+    margin-bottom: 10px;
+    font-size: 12px;
+  }
+  .banner.host-off-banner { border-color: var(--err); background: color-mix(in srgb, var(--err) 8%, var(--panel)); }
+  .hidden { display: none; }
+  section {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+  }
+  section h2 {
+    font-size: 0.95rem;
+    margin: 0 0 8px;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  section h2 .meta { color: var(--muted); font-size: 12px; font-weight: normal; }
+  .degraded {
+    border: 1px dashed var(--err);
+    border-radius: 6px;
+    color: var(--err);
+    padding: 8px 10px;
+    font-size: 12px;
+  }
+  .degraded .detail { color: var(--muted); margin-top: 4px; word-break: break-all; }
+  .muted-note { color: var(--muted); font-size: 12px; }
+  .placeholder {
+    color: var(--muted);
+  }
+  .placeholder .placeholder-box {
+    border: 1px dashed var(--border);
+    border-radius: 6px;
+    padding: 10px;
+    text-align: center;
+    font-size: 12px;
+  }
+  .stat-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    margin-bottom: 8px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .stat-strip b { color: var(--text); font-weight: 600; }
+  table { border-collapse: collapse; width: 100%; margin: 4px 0 8px; font-size: 12px; }
+  th, td { text-align: left; padding: 3px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-weight: normal; white-space: nowrap; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .block-title { font-size: 12px; color: var(--muted); margin: 10px 0 2px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+  .dot.alive { background: var(--ok); }
+  .dot.dead { background: var(--err); }
+  .dot.none { background: var(--border); }
+  .badge {
+    display: inline-block;
+    border-radius: 4px;
+    padding: 0 6px;
+    font-size: 11px;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .badge.block { border-color: var(--err); color: var(--err); }
+  .badge.important { border-color: var(--warn); color: var(--warn); }
+  .badge.ok { border-color: var(--ok); color: var(--ok); }
+  .badge.err { border-color: var(--err); color: var(--err); }
+  .big-num { font-size: 1.4rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .kv { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-bottom: 8px; font-size: 12px; }
+  .kv .k { color: var(--muted); }
+  .events-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 6px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .events-controls .page-ind { font-variant-numeric: tabular-nums; }
+  .ev-path { color: var(--muted); font-size: 11px; word-break: break-all; }
+  footer {
+    color: var(--muted);
+    font-size: 11px;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .empty { color: var(--muted); font-size: 12px; padding: 4px 0; }
+  #host-unavailable {
+    border: 1px solid var(--err);
+    background: color-mix(in srgb, var(--err) 8%, var(--panel));
+    border-radius: 8px;
+    padding: 14px;
+    margin-bottom: 12px;
+    font-size: 13px;
+  }
+  #host-unavailable .detail { color: var(--muted); font-size: 12px; margin-top: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>aiteam 看板</h1>
+  <div class="hdr-actions">
+    <span id="theme-tag" class="theme-tag"></span>
+    <button id="btn-refresh" type="button">刷新</button>
+  </div>
+</header>
+
+<div id="banner-mode" class="banner hidden"></div>
+
+<div id="host-unavailable" class="hidden">
+  <div>面板依赖桌面宿主（zcode 桌面端）——当前未检测到宿主桥接（window.zcode 不可用），面板数据面停用。</div>
+  <div class="detail">请在 zcode 桌面端会话内打开本面板；CLI 五命令与 serve 看板不受影响。</div>
+</div>
+
+<main>
+  <!-- 区 A：板上态（aiteam_panel_board——#17 同构 JSON） -->
+  <section id="section-board">
+    <h2>板上态 <span id="board-meta" class="meta"></span></h2>
+    <div id="board-body"><div class="muted-note">加载中…</div></div>
+  </section>
+
+  <!-- 区 B：信箱（aiteam_panel_mailbox——本坐标信箱统计） -->
+  <section id="section-mailbox">
+    <h2>信箱 <span id="mailbox-meta" class="meta"></span></h2>
+    <div id="mailbox-body"><div class="muted-note">加载中…</div></div>
+  </section>
+
+  <!-- 区 C：事件流（aiteam_panel_events——events.jsonl 尾窗，分页） -->
+  <section id="section-events">
+    <h2>事件流 <span id="events-meta" class="meta"></span></h2>
+    <div id="events-controls" class="events-controls">
+      <button id="ev-latest" type="button" title="回到最新窗（page=1）">最新窗</button>
+      <button id="ev-older" type="button" title="往前一窗（更旧）">‹ 上一窗（更旧）</button>
+      <span id="ev-page-ind" class="page-ind">页 -/-</span>
+      <button id="ev-newer" type="button" title="往后一窗（更新）">下一窗（更新）›</button>
+      <label>每窗
+        <select id="ev-limit">
+          <option value="50">50</option>
+          <option value="100" selected>100</option>
+          <option value="200">200</option>
+          <option value="500">500</option>
+          <option value="1000">1000</option>
+        </select>
+      </label>
+    </div>
+    <div id="events-body"><div class="muted-note">加载中…</div></div>
+    <div id="ev-path" class="ev-path"></div>
+  </section>
+
+  <!-- 区 D：keeper 回合流占位（总控已裁——runs 查询端点缺，maintenance M-46② 候办） -->
+  <section id="section-keeper" class="placeholder">
+    <h2>keeper 回合流</h2>
+    <div id="keeper-body" class="placeholder-box">候 keeper 复活</div>
+  </section>
+</main>
+
+<footer>
+  <span id="foot-mode"></span>
+  <span id="foot-time"></span>
+</footer>
+
+<script>
+(function () {
+  "use strict";
+
+  // ── 契约常量（T2：resources.go / paneltools.go 同源） ─────────────────────
+  var PANEL_URI = "ui://aiteam/panel.html";
+  var TOOL_BOARD = "aiteam_panel_board";
+  var TOOL_MAILBOX = "aiteam_panel_mailbox";
+  var TOOL_EVENTS = "aiteam_panel_events";
+
+  var state = {
+    zc: null,            // window.zcode 别名对象（桌面宿主注入）
+    pushMode: false,     // 订阅推送在位（false=纯拉模式）
+    evPage: 1,           // 事件窗页码（1=最新窗，page N=往前第 N 窗——T2 契约）
+    evLimit: 100,        // 事件窗行数（T2 缺省 100，上限 1000）
+    evMeta: null,        // 最近一次事件响应账面 {total,pages,malformed,path}
+    evClampBusy: false,  // 越界页钳制重拉防循环
+    refreshing: false,   // 刷新在途（合并并发刷新）
+    refreshAgain: false
+  };
+
+  // ── DOM 小工具（textContent 建 DOM，外部数据零 innerHTML 注入面） ──────────
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+  function cellText(row, text, cls) {
+    var td = el("td", cls, text);
+    row.appendChild(td);
+    return td;
+  }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+  function badge(text, cls) { return el("span", "badge" + (cls ? " " + cls : ""), text); }
+
+  // RFC3339 → "MM-DD HH:MM:SS" 紧凑显示（解析失败原样返回）。
+  function shortTime(s) {
+    if (typeof s !== "string" || !s) return "";
+    var m = s.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}:\d{2}:\d{2})/);
+    if (m) return m[2] + "-" + m[3] + " " + m[4];
+    return s.replace("T", " ");
+  }
+
+  // ── 分区降级渲染 ─────────────────────────────────────────────────────────
+  function setDegraded(body, title, detail) {
+    clear(body);
+    var box = el("div", "degraded", title);
+    if (detail) box.appendChild(el("div", "detail", detail));
+    body.appendChild(box);
+  }
+  function setEmpty(body, text) {
+    clear(body);
+    body.appendChild(el("div", "empty", text));
+  }
+  function banner(text, isHostOff) {
+    var b = $("banner-mode");
+    b.textContent = text;
+    b.classList.toggle("host-off-banner", !!isHostOff);
+    b.classList.remove("hidden");
+  }
+  function setFooter() {
+    $("foot-mode").textContent = state.pushMode ? "订阅推送在线（变更自动刷新）" : "纯拉模式（打开与手动刷新时更新）";
+    $("foot-time").textContent = "最近刷新 " + shortTime(new Date().toISOString());
+  }
+
+  // ── 主题（宿主 data-theme 预置→握手后以 hostContext.theme 为准） ──────────
+  function applyThemeValue(t) {
+    if (t !== "dark" && t !== "light") return;
+    document.documentElement.setAttribute("data-theme", t);
+    $("theme-tag").textContent = t === "dark" ? "深色主题" : "浅色主题";
+  }
+  function applyHostTheme() {
+    var zc = state.zc;
+    if (!zc) return;
+    var t = (zc.hostContext && zc.hostContext.theme) || zc.theme || null;
+    if (t) applyThemeValue(t);
+  }
+
+  // ── callTool 安全封装：统一解析 {content:[{type:"text",text}], isError}
+  //    （T2 toolCallResult 形态，无 structuredContent——防御性兼容其存在）。
+  //    返回 {ok, isError, text, json, hostErr}。
+  function callToolSafe(name, args) {
+    return new Promise(function (resolve) {
+      var p;
+      try {
+        p = Promise.resolve(state.zc.callTool(name, args || {}));
+      } catch (e) {
+        resolve({ ok: false, hostErr: e });
+        return;
+      }
+      p.then(function (res) {
+        var isError = !!(res && res.isError);
+        var text = "";
+        if (res && Array.isArray(res.content)) {
+          for (var i = 0; i < res.content.length; i++) {
+            if (res.content[i] && res.content[i].type === "text") { text = res.content[i].text || ""; break; }
+          }
+        }
+        var json = null;
+        if (!isError) {
+          if (res && res.structuredContent && typeof res.structuredContent === "object") {
+            json = res.structuredContent;
+          } else if (text) {
+            try { json = JSON.parse(text); } catch (e) {
+              resolve({ ok: false, parseErr: e, text: text });
+              return;
+            }
+          }
+        }
+        resolve({ ok: !isError, isError: isError, text: text, json: json });
+      }, function (e) {
+        resolve({ ok: false, hostErr: e });
+      });
+    });
+  }
+
+  function errDetail(r) {
+    if (r.hostErr) return "调用失败：" + (r.hostErr && r.hostErr.message ? r.hostErr.message : String(r.hostErr));
+    if (r.text) return r.text; // isError 文案=CLI fail 链路同源（服务不可达 <原因>（server=<addr>）等）
+    if (r.parseErr) return "响应解析失败：" + (r.parseErr && r.parseErr.message ? r.parseErr.message : String(r.parseErr));
+    return "";
+  }
+
+  // ── 区 A：板上态（#17 同构 JSON 按字段渲染） ──────────────────────────────
+  function renderBoard(json) {
+    var body = $("board-body");
+    clear(body);
+    var projects = Array.isArray(json.projects) ? json.projects : [];
+    var colCount = 0, sessCount = 0, aliveSess = 0, aliveSentBoxes = 0, pendingTotal = 0;
+
+    if (projects.length === 0) {
+      setEmpty(body, "板上暂无项目。");
+    }
+    projects.forEach(function (proj) {
+      (proj.sessions || []).forEach(function (s) {
+        sessCount++;
+        if (s.alive) aliveSess++;
+      });
+      (proj.columns || []).forEach(function (col) {
+        colCount++;
+        (col.mailboxes || []).forEach(function (mb) {
+          pendingTotal += Number(mb.pending) || 0;
+          if (mb.sentinel === "alive") aliveSentBoxes++;
+        });
+      });
+    });
+
+    var strip = el("div", "stat-strip");
+    function stat(label, val) {
+      var sp = el("span");
+      sp.appendChild(el("span", null, label + " "));
+      sp.appendChild(el("b", null, val));
+      strip.appendChild(sp);
+    }
+    stat("项目", projects.length);
+    stat("栏目", colCount);
+    stat("会话", sessCount + "（活跃 " + aliveSess + "）");
+    stat("哨兵 alive 信箱", aliveSentBoxes);
+    stat("pending 合计", pendingTotal);
+    body.appendChild(strip);
+
+    projects.forEach(function (proj) {
+      var h = el("div", "block-title");
+      h.appendChild(el("b", null, "项目 " + proj.code));
+      h.appendChild(document.createTextNode("（" + (proj.name || "-") + "）· " + (proj.status || "-")));
+      body.appendChild(h);
+
+      (proj.columns || []).forEach(function (col) {
+        var ch = el("div", "block-title");
+        ch.textContent = "栏目 " + col.code + " · " + (col.status || "-");
+        body.appendChild(ch);
+
+        var mbs = col.mailboxes || [];
+        if (mbs.length === 0) {
+          body.appendChild(el("div", "empty", "（无信箱行）"));
+        } else {
+          var t = el("table");
+          var thead = el("thead");
+          var hr = el("tr");
+          ["角色", "pending", "位点", "哨兵", "最新"].forEach(function (h2) { hr.appendChild(el("th", null, h2)); });
+          thead.appendChild(hr);
+          t.appendChild(thead);
+          var tb = el("tbody");
+          mbs.forEach(function (mb) {
+            var tr = el("tr");
+            cellText(tr, mb.role || "-");
+            cellText(tr, mb.pending, "num");
+            cellText(tr, mb.position, "num");
+            var sentTd = el("td");
+            sentTd.appendChild(el("span", "dot " + (mb.sentinel || "none")));
+            sentTd.appendChild(document.createTextNode(mb.sentinel || "none"));
+            tr.appendChild(sentTd);
+            var latestTd = el("td");
+            if (mb.latest) {
+              latestTd.appendChild(badge("#" + mb.latest.seq + " " + (mb.latest.level || ""), mb.latest.level === "block" ? "block" : (mb.latest.level === "important" ? "important" : "")));
+              latestTd.appendChild(document.createTextNode(" " + shortTime(mb.latest.created_at)));
+            } else {
+              latestTd.textContent = "—";
+            }
+            tr.appendChild(latestTd);
+            tb.appendChild(tr);
+          });
+          t.appendChild(tb);
+          body.appendChild(t);
+        }
+      });
+
+      var sess = proj.sessions || [];
+      if (sess.length > 0) {
+        var sh = el("div", "block-title", "会话");
+        body.appendChild(sh);
+        var st = el("table");
+        var sthead = el("thead");
+        var shr = el("tr");
+        ["会话", "角色", "栏目", "状态", "失联", "未读(信箱/对话)", "哨兵", "最近心跳"].forEach(function (h3) { shr.appendChild(el("th", null, h3)); });
+        sthead.appendChild(shr);
+        st.appendChild(sthead);
+        var stb = el("tbody");
+        sess.forEach(function (s) {
+          var tr = el("tr");
+          cellText(tr, s.name || "-");
+          cellText(tr, s.role || "-");
+          cellText(tr, s.column || "-");
+          var statTd = el("td");
+          statTd.appendChild(badge(s.alive ? "活跃" : "失联", s.alive ? "ok" : "err"));
+          tr.appendChild(statTd);
+          cellText(tr, s.alive ? "—" : ((Number(s.lost_for_sec) || 0) + "s"));
+          cellText(tr, (Number(s.unread_mailbox) || 0) + " / " + (Number(s.unread_dialog) || 0), "num");
+          var sentTd = el("td");
+          var sent = Array.isArray(s.sentinels) ? s.sentinels : [];
+          var sentAlive = sent.filter(function (x) { return x && x.alive; }).length;
+          sentTd.textContent = sent.length === 0 ? "—" : sentAlive + "/" + sent.length;
+          tr.appendChild(sentTd);
+          cellText(tr, shortTime(s.last_seen_at));
+          stb.appendChild(tr);
+        });
+        st.appendChild(stb);
+        body.appendChild(st);
+      }
+    });
+
+    var blocks = Array.isArray(json.block_unreceipted) ? json.block_unreceipted : [];
+    var bh = el("div", "block-title", "block 未回执（" + blocks.length + "）");
+    body.appendChild(bh);
+    if (blocks.length === 0) {
+      body.appendChild(el("div", "empty", "（无未回执 block）"));
+    } else {
+      var bt = el("table");
+      var bhead = el("thead");
+      var bhr = el("tr");
+      ["seq", "落点", "发送方", "时刻"].forEach(function (h4) { bhr.appendChild(el("th", null, h4)); });
+      bhead.appendChild(bhr);
+      bt.appendChild(bhead);
+      var btb = el("tbody");
+      blocks.forEach(function (b) {
+        var tr = el("tr");
+        cellText(tr, "#" + b.seq);
+        cellText(tr, b.target || "-");
+        cellText(tr, b.sender || "-");
+        cellText(tr, shortTime(b.created_at));
+        btb.appendChild(tr);
+      });
+      bt.appendChild(btb);
+      body.appendChild(bt);
+    }
+
+    var rs = json.resources_summary || {};
+    body.appendChild(el("div", "muted-note",
+      "资源 in_use " + (Number(rs.in_use_count) || 0) + " 项 · 快照 " + shortTime(json.generated_at)));
+
+    $("board-meta").textContent = "";
+  }
+
+  // ── 区 B：信箱（mailboxStatsData：pending/position/最新 seq 摘要窗） ───────
+  function renderMailbox(json) {
+    var body = $("mailbox-body");
+    clear(body);
+    var kv = el("div", "kv");
+    function kvItem(k, v) {
+      var sp = el("span");
+      sp.appendChild(el("span", "k", k + " "));
+      sp.appendChild(el("b", null, v));
+      kv.appendChild(sp);
+    }
+    kvItem("pending", Number(json.pending) || 0);
+    kvItem("信箱位点", Number(json.mailbox_position) || 0);
+    kvItem("对话位点", Number(json.dialog_position) || 0);
+    kvItem("拉取窗消息", Number(json.window) || 0);
+    body.appendChild(kv);
+
+    var unread = Array.isArray(json.unread_head) ? json.unread_head : [];
+    if (unread.length === 0) {
+      body.appendChild(el("div", "empty", "信箱无待消费消息。"));
+    } else {
+      var t = el("table");
+      var thead = el("thead");
+      var hr = el("tr");
+      ["seq", "级别", "kind", "时刻", "正文摘要"].forEach(function (h) { hr.appendChild(el("th", null, h)); });
+      thead.appendChild(hr);
+      t.appendChild(thead);
+      var tb = el("tbody");
+      unread.forEach(function (u) {
+        var tr = el("tr");
+        cellText(tr, "#" + u.seq);
+        var lvTd = el("td");
+        lvTd.appendChild(badge(u.level || "normal", u.level === "block" ? "block" : (u.level === "important" ? "important" : "")));
+        tr.appendChild(lvTd);
+        cellText(tr, u.kind || "-");
+        cellText(tr, shortTime(u.created_at));
+        cellText(tr, u.body || "");
+        tb.appendChild(tr);
+      });
+      t.appendChild(tb);
+      body.appendChild(t);
+    }
+    if (json.unread_truncated) {
+      body.appendChild(el("div", "muted-note", "未读多于摘要窗，仅显示最新 " + unread.length + " 条（摘要窗上限 20）。"));
+    }
+    $("mailbox-meta").textContent = "";
+  }
+
+  // ── 区 C：事件流（eventsWindowData：尾窗列表，显示倒序=最新在顶） ──────────
+  function renderEvents(json) {
+    var body = $("events-body");
+    clear(body);
+    state.evMeta = json;
+    var evs = Array.isArray(json.events) ? json.events : [];
+    $("events-meta").textContent =
+      "共 " + (Number(json.total) || 0) + " 行" +
+      ((Number(json.malformed) || 0) > 0 ? "（非 JSON 行 " + Number(json.malformed) + "）" : "");
+
+    if (evs.length === 0) {
+      body.appendChild(el("div", "empty", json.total === 0 ? "事件文件为空（首事件落盘前为合法空态）。" : "本窗无事件。"));
+    } else {
+      var t = el("table");
+      var thead = el("thead");
+      var hr = el("tr");
+      ["时刻", "tool", "summary", "坐标"].forEach(function (h) { hr.appendChild(el("th", null, h)); });
+      thead.appendChild(hr);
+      t.appendChild(thead);
+      var tb = el("tbody");
+      for (var i = evs.length - 1; i >= 0; i--) { // 时序保持→倒序渲染（最新在顶）
+        var ev = evs[i] || {};
+        var tr = el("tr");
+        cellText(tr, shortTime(ev.ts));
+        cellText(tr, ev.tool || "-");
+        var smTd = cellText(tr, ev.summary || "");
+        smTd.style.wordBreak = "break-word";
+        var coord = [ev.project, ev.column, ev.role].filter(Boolean).join("/");
+        if (ev.session) coord += (coord ? " · " : "") + ev.session;
+        cellText(tr, coord || "—");
+        tb.appendChild(tr);
+      }
+      t.appendChild(tb);
+      body.appendChild(t);
+    }
+
+    var pages = Number(json.pages) || 0;
+    $("ev-page-ind").textContent = "页 " + (Number(json.page) || state.evPage) + "/" + (pages || 1);
+    $("ev-older").disabled = (Number(json.page) || state.evPage) >= pages;
+    $("ev-newer").disabled = (Number(json.page) || state.evPage) <= 1;
+    $("ev-path").textContent = json.path || "";
+  }
+
+  function renderEventsDegraded(r) {
+    var text = r.text || "";
+    if (text.indexOf("事件源未定位") !== -1) {
+      // T2 契约回落链降级：--events-file 未指定且 <cwd>/.aiteam/events.jsonl 不存在。
+      setDegraded($("events-body"), "事件源未定位", text + "——events.jsonl 定位回落链（--events-file→cwd 下探）均未命中，不阻断其余分区。");
+      $("ev-path").textContent = "";
+    } else {
+      setDegraded($("events-body"), "事件流读取失败", errDetail(r));
+    }
+    $("events-meta").textContent = "";
+    $("ev-page-ind").textContent = "页 -/-";
+    $("ev-older").disabled = true;
+    $("ev-newer").disabled = true;
+  }
+
+  function updateEventsControls() {
+    var pages = state.evMeta && Number(state.evMeta.pages) || 0;
+    $("ev-older").disabled = !(pages >= 1 && state.evPage < pages);
+    $("ev-newer").disabled = state.evPage <= 1;
+    $("ev-page-ind").textContent = "页 " + state.evPage + "/" + (pages || 1);
+  }
+
+  // ── 刷新编排：三工具并拉、各分区独立降级、并发合并 ────────────────────────
+  function refreshAll() {
+    if (!state.zc) return;
+    if (state.refreshing) { state.refreshAgain = true; return; }
+    state.refreshing = true;
+    var eventsArgs = { page: state.evPage, limit: state.evLimit };
+    Promise.all([
+      callToolSafe(TOOL_BOARD, {}),
+      callToolSafe(TOOL_MAILBOX, {}),
+      callToolSafe(TOOL_EVENTS, eventsArgs)
+    ]).then(function (rs) {
+      var board = rs[0], mailbox = rs[1], events = rs[2];
+
+      // 区 A/区 B：serve 不可达（isError:true+CLI 同源文案）→降级提示。
+      if (board.ok && board.json) { renderBoard(board.json); }
+      else { setDegraded($("board-body"), "serve 不可达——板上态暂不可用", errDetail(board)); $("board-meta").textContent = ""; }
+
+      if (mailbox.ok && mailbox.json) { renderMailbox(mailbox.json); }
+      else { setDegraded($("mailbox-body"), "serve 不可达——信箱统计暂不可用", errDetail(mailbox)); $("mailbox-meta").textContent = ""; }
+
+      // 区 C：本地直读不受 serve 影响；「事件源未定位」按 T2 契约单独降级。
+      if (events.ok && events.json) {
+        // 越界页钳制（limit 变小等场景）：page>pages 时钳到末页重拉一次（防循环护栏）。
+        var pages = Number(events.json.pages) || 0;
+        if (!state.evClampBusy && pages >= 1 && state.evPage > pages) {
+          state.evClampBusy = true;
+          state.evPage = pages;
+          state.refreshing = false;
+          refreshAll();
+          return;
+        }
+        state.evClampBusy = false;
+        renderEvents(events.json);
+      } else {
+        state.evClampBusy = false;
+        renderEventsDegraded(events);
+      }
+
+      state.refreshing = false;
+      if (state.refreshAgain) { state.refreshAgain = false; refreshAll(); return; }
+      setFooter();
+    });
+  }
+
+  // 推送到达→防抖合并重拉（notifications/resources/updated 频次由 T2 轮询 diff 决定）。
+  var pushTimer = null;
+  function scheduleRefresh() {
+    if (pushTimer) return;
+    pushTimer = setTimeout(function () {
+      pushTimer = null;
+      refreshAll();
+    }, 150);
+  }
+
+  // ── 整体降级：window.zcode 不可用（非桌面宿主）——预期管理占位 ─────────────
+  function hostUnavailable(reason) {
+    $("host-unavailable").classList.remove("hidden");
+    banner("宿主桥接不可用：" + reason + "——面板数据面停用（面板依赖桌面宿主）。", true);
+    setDegraded($("board-body"), "不可用：宿主桥接缺失", reason);
+    setDegraded($("mailbox-body"), "不可用：宿主桥接缺失", reason);
+    setDegraded($("events-body"), "不可用：宿主桥接缺失", reason);
+    $("btn-refresh").disabled = true;
+    $("ev-latest").disabled = true;
+    $("ev-older").disabled = true;
+    $("ev-newer").disabled = true;
+    $("ev-limit").disabled = true;
+    $("foot-mode").textContent = "停用（非桌面宿主）";
+  }
+
+  // ── 启动序（先注册后订阅，再拉初始数据） ─────────────────────────────────
+  function waitForHost() {
+    return new Promise(function (resolve, reject) {
+      var tries = 0;
+      (function poll() {
+        var zc = window.zcode;
+        if (zc && typeof zc.callTool === "function") { resolve(zc); return; }
+        if (++tries > 50) { // 50×200ms=10s 超时：非桌面宿主（headless/浏览器直开）
+          reject(new Error("window.zcode 不可用"));
+          return;
+        }
+        setTimeout(poll, 200);
+      })();
+    });
+  }
+
+  function hostReady(zc) {
+    if (typeof zc.ready !== "function") return Promise.resolve();
+    return new Promise(function (resolve) {
+      var done = false;
+      function finish() { if (!done) { done = true; resolve(); } }
+      var t = setTimeout(finish, 5000); // ready 迟滞不阻塞面板：超时按已就绪继续
+      try {
+        Promise.resolve(zc.ready()).then(finish, finish);
+      } catch (e) { clearTimeout(t); finish(); }
+    });
+  }
+
+  function boot() {
+    $("btn-refresh").addEventListener("click", function () { refreshAll(); });
+
+    // 区 C 分页控制（分页参数走 callTool——spec §3.2 动线 6）。
+    $("ev-latest").addEventListener("click", function () { state.evPage = 1; refreshAll(); });
+    $("ev-older").addEventListener("click", function () { state.evPage += 1; refreshAll(); });
+    $("ev-newer").addEventListener("click", function () { if (state.evPage > 1) { state.evPage -= 1; refreshAll(); } });
+    $("ev-limit").addEventListener("change", function () {
+      var v = parseInt($("ev-limit").value, 10);
+      if (v >= 1 && v <= 1000) { state.evLimit = v; }
+      refreshAll(); // 越界页由响应账面钳制（render 前守卫）
+    });
+
+    waitForHost().then(function (zc) {
+      state.zc = zc;
+      return hostReady(zc);
+    }).then(function () {
+      var zc = state.zc;
+      applyHostTheme();
+
+      // 宿主状态变化（主题/语言等）→跟随（subscribe(listener) 返回退订函数，本
+      // 面板与页面同生命周期，无需退订）。
+      if (typeof zc.subscribe === "function") {
+        try {
+          zc.subscribe(function (snap) {
+            var t = snap && ((snap.hostContext && snap.hostContext.theme) || snap.theme);
+            if (t) { applyThemeValue(t); } else { applyHostTheme(); }
+          });
+        } catch (e) { /* 主题跟随为增强面，失败不阻断 */ }
+      }
+
+      // 启动序①：能力检查（别名路=hostCapabilities 属性；官方 App 的
+      // getHostCapabilities() 方法在别名路不存在）。缺失=纯拉模式+顶部降级提示。
+      var caps = zc.hostCapabilities;
+      var canSubscribe = !!(caps && caps.experimental && caps.experimental["zcode/resourceSubscribe"]);
+
+      // 启动序②：先注册通知处理器（先注册后订阅，防丢首推）。别名路成员=
+      // onResourceUpdated(listener)（官方 App 的 setNotificationHandler() 在别名
+      // 路不存在）；通知参数形态官方未细化——防御性读 uri（顶层或 params 内）。
+      var handlerRegistered = false;
+      if (typeof zc.onResourceUpdated === "function") {
+        try {
+          zc.onResourceUpdated(function (n) {
+            var uri = n && (n.uri || (n.params && n.params.uri));
+            if (uri && uri !== PANEL_URI) return; // 单订阅面板：无 uri 视为本面板
+            scheduleRefresh();
+          });
+          handlerRegistered = true;
+        } catch (e) { /* 注册失败走纯拉降级 */ }
+      }
+
+      // 启动序③：订阅（能力+处理器+订阅 API 三者在位才走推送模式；任一缺失或
+      // 订阅被拒=纯拉降级+顶部提示）。
+      if (canSubscribe && handlerRegistered && typeof zc.subscribeResource === "function") {
+        try {
+          Promise.resolve(zc.subscribeResource(PANEL_URI)).then(function () {
+            state.pushMode = true;
+            setFooter();
+          }, function (e) {
+            banner("资源订阅失败" + (e && e.message ? "（" + e.message + "）" : "") + "——面板为纯拉模式：数据仅在打开与手动刷新时更新。");
+            setFooter();
+          });
+        } catch (e) {
+          banner("资源订阅调用异常——面板为纯拉模式：数据仅在打开与手动刷新时更新。");
+        }
+      } else {
+        banner("宿主未开启资源订阅推送" + (canSubscribe ? "" : "（experimental[\"zcode/resourceSubscribe\"] 能力缺失）") + "——面板为纯拉模式：数据仅在打开与手动刷新时更新。");
+      }
+
+      // 启动序④：callTool 拉初始数据（三 app-only 工具，refreshAll 统一编排）。
+      refreshAll();
+    }, function (e) {
+      hostUnavailable(e && e.message ? e.message : "等待宿主桥接超时");
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
+})();
+</script>
+</body>
+</html>

@@ -468,6 +468,100 @@ func runColumnList(ctx context.Context, args []string, serverOverride string) in
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// role 族（M-55，task-target-register T1：格=预登记资源，对称 column 族形态）
+// ─────────────────────────────────────────────────────────────────────────────
+
+// runRoleRegister `aiteam role register --project <P> --column <C> --role <R>
+// [--session <S>]`（M-55；身份四参一参两用=目标格域——服务端完全豁免零身份消费，
+// CLI 传什么服务端都不挂心跳链，--role 即登记目标格 role）。输出 `OK role=<r>
+// id=<n>`；幂等重放（服务端 200）输出 `OK role=<r> id=<n> (already registered)`。
+func runRoleRegister(ctx context.Context, args []string, serverOverride string) int {
+	fs := newFlagSet("aiteam role register",
+		"用法: aiteam role register --project <项目code> --column <栏目code> --role <角色> [--session <默认会话名>] "+identityUsage+"（身份四参一参两用=目标格域；--role=登记目标格）")
+	var id identityFlags
+	registerCommonFlags(fs, &id)
+	if proceed, exit := parseFlags(fs, args); !proceed {
+		return exit
+	}
+	// 目标 role 显式校验：身份四参 --role 复用为本命令目标（缺=用法错误退 2）。
+	if strings.TrimSpace(id.role) == "" {
+		return fail(fmt.Errorf("%w: 缺少必填参数 --role（登记目标格角色）", ErrUsage))
+	}
+	ident, err := validateIdentity(id)
+	if err != nil {
+		return fail(err)
+	}
+	c, err := buildClient(id, ident, serverOverride)
+	if err != nil {
+		return fail(err)
+	}
+	// --session 一参两用（任务书命令形态 --session S=目标格默认会话名，自洽）。
+	var resp struct {
+		ID        int64  `json:"id"`
+		Role      string `json:"role"`
+		Session   string `json:"session"`
+		CreatedAt string `json:"created_at"`
+		Status    string `json:"status"`
+	}
+	err = c.Do(ctx, http.MethodPost, "/api/v1/roles", map[string]any{
+		"project": ident.Project,
+		"column":  ident.Column,
+		"role":    ident.Role,
+		"session": ident.Session, // --session 一参两用=目标格默认会话名
+	}, &resp)
+	if err != nil {
+		return fail(err)
+	}
+	if resp.Status == "already_registered" {
+		fmt.Fprintf(os.Stdout, "OK role=%s id=%d (already registered)\n", resp.Role, resp.ID)
+		return 0
+	}
+	fmt.Fprintf(os.Stdout, "OK role=%s id=%d\n", resp.Role, resp.ID)
+	return 0
+}
+
+// runRoleList `aiteam role list`（M-55 观测面；--project/--column 一参两用=查询
+// 域）。一行一格：`<role> <session|-> <created_at>`（对称 column list 行格式）。
+func runRoleList(ctx context.Context, args []string, serverOverride string) int {
+	fs := newFlagSet("aiteam role list",
+		"用法: aiteam role list "+identityUsage+"（--project/--column 一参两用=查询域）")
+	var id identityFlags
+	registerCommonFlags(fs, &id)
+	if proceed, exit := parseFlags(fs, args); !proceed {
+		return exit
+	}
+	ident, err := validateIdentity(id)
+	if err != nil {
+		return fail(err)
+	}
+	c, err := buildClient(id, ident, serverOverride)
+	if err != nil {
+		return fail(err)
+	}
+	var resp struct {
+		Roles []struct {
+			Role      string `json:"role"`
+			Session   string `json:"session"`
+			CreatedAt string `json:"created_at"`
+		} `json:"roles"`
+	}
+	q := url.Values{}
+	q.Set("project", ident.Project)
+	q.Set("column", ident.Column)
+	if err := c.Do(ctx, http.MethodGet, "/api/v1/roles?"+q.Encode(), nil, &resp); err != nil {
+		return fail(err)
+	}
+	for _, r := range resp.Roles {
+		sess := r.Session
+		if sess == "" {
+			sess = "-"
+		}
+		fmt.Fprintf(os.Stdout, "%s %s %s\n", r.Role, sess, r.CreatedAt)
+	}
+	return 0
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // 辅助命令（§4.6：session list / audit）
 // ─────────────────────────────────────────────────────────────────────────────
 

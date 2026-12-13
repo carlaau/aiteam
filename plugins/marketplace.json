@@ -1,0 +1,13 @@
+{
+  "name": "aiteam-local",
+  "plugins": [
+    {
+      "name": "aiteam",
+      "source": "./aiteam",
+      "version": "0.1.0",
+      "description": "aiteam 多会话通讯中枢 zcode 宿主件（信箱工具+桌面面板）",
+      "displayName": "aiteam",
+      "category": "productivity"
+    }
+  ]
+}

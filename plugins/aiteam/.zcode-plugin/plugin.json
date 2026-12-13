@@ -1,0 +1,79 @@
+{
+  "name": "aiteam",
+  "version": "0.1.0",
+  "description": "aiteam 多会话通讯中枢 zcode 宿主件：信箱工具+桌面面板（两合一）",
+  "author": "aiteam",
+  "license": "MIT",
+  "skills": "skills",
+  "mcpServers": {
+    "aiteam": {
+      "type": "stdio",
+      "command": "${user_config.aiteam_bin}",
+      "args": [
+        "mcp",
+        "--project", "${user_config.project}",
+        "--column", "${user_config.column}",
+        "--session", "${user_config.session}",
+        "--role", "${user_config.role}",
+        "--events-file", "${ZCODE_PROJECT_DIR}/.aiteam/events.jsonl"
+      ],
+      "env": {
+        "AITEAM_SERVER": "${user_config.serve_url}",
+        "AITEAM_TOKEN": "${user_config.serve_token}"
+      }
+    }
+  },
+  "ui": {
+    "surfaces": [
+      {
+        "id": "aiteam-panel",
+        "title": {
+          "zh-CN": "aiteam 看板",
+          "en-US": "aiteam"
+        },
+        "server": "aiteam",
+        "resourceUri": "ui://aiteam/panel.html",
+        "availability": "session"
+      }
+    ]
+  },
+  "userConfig": {
+    "aiteam_bin": {
+      "type": "string",
+      "default": "aiteam",
+      "title": "aiteam 可执行文件",
+      "description": "默认 aiteam 走桌面进程 PATH（通常需显式配置）；推荐填绝对路径，Windows 形如 <aiteam 安装根>\\aiteam.exe"
+    },
+    "serve_url": {
+      "type": "string",
+      "default": "",
+      "title": "aiteam serve 地址（置空走环境变量链）"
+    },
+    "serve_token": {
+      "type": "string",
+      "default": "",
+      "sensitive": true,
+      "title": "aiteam serve 令牌"
+    },
+    "project": {
+      "type": "string",
+      "default": "",
+      "title": "身份-project（装后必配）"
+    },
+    "column": {
+      "type": "string",
+      "default": "",
+      "title": "身份-column（装后必配）"
+    },
+    "session": {
+      "type": "string",
+      "default": "",
+      "title": "身份-session（装后必配）"
+    },
+    "role": {
+      "type": "string",
+      "default": "",
+      "title": "身份-role（装后必配）"
+    }
+  }
+}

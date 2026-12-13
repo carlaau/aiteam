@@ -42,11 +42,28 @@ func registerCommonFlags(fs *flag.FlagSet, id *identityFlags) {
 const identityUsage = "身份四参 --project <code> --column <code> --session <名> --role <角色> 必填"
 
 // newFlagSet 建命令 FlagSet：ContinueOnError（错误自输出），Usage 收敛为单行提示。
-func newFlagSet(name, usage string) *flag.FlagSet {
+// exemptFlags 可变参=该命令局部的占位符扫描豁免名单（fs 级登记，rejectPlaceholderFlags
+// 先查 fs 级再查全局 placeholderExemptFlags）——命令局部自由文本 flag 专用（如 hook
+// action --summary），禁入全局名单：同名 flag 在其他命令（如 progress --summary）的
+// 防线必须原样保持（P2-1 批内修复裁定）。不传=既有调用点行为零变化。
+func newFlagSet(name, usage string, exemptFlags ...string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprintln(fs.Output(), usage) }
+	if len(exemptFlags) > 0 {
+		set := make(map[string]bool, len(exemptFlags))
+		for _, f := range exemptFlags {
+			set[f] = true
+		}
+		fsExemptFlags[fs] = set
+	}
 	return fs
 }
+
+// fsExemptFlags fs 级占位豁免登记（P2-1 批内修复）：FlagSet 指针 → 该命令局部
+// 豁免名单。rejectPlaceholderFlags 经 fs 查表，查无此 fs 的调用面（自建 FlagSet，
+// 如 init.go 手装 fset）map 取值为 nil、查询安全返回 false——自然落全局名单，
+// 既有行为零变化。
+var fsExemptFlags = map[*flag.FlagSet]map[string]bool{}
 
 // parseFlags 公共 flag 解析骨架：-h/--help 视为成功但不执行（proceed=false，
 // 退出 0，flag 包已输出用法）；解析错误/多余位置参数为用法错误（退出 2，
@@ -83,9 +100,10 @@ var placeholderExemptFlags = map[string]bool{"body": true, "on-hit": true}
 // 值含 < 或 > → ErrUsage 教学式报错（调用方退 2 不发请求），逐 flag 列明原值
 // 并教替换。布尔 flag（IsBoolFlag）值恒 true/false 不涉占位，跳过。
 func rejectPlaceholderFlags(fs *flag.FlagSet) error {
+	exempt := fsExemptFlags[fs] // fs 级局部豁免（P2-1）优先；nil 查询安全=false 落全局
 	var bad []string
 	fs.Visit(func(f *flag.Flag) {
-		if placeholderExemptFlags[f.Name] {
+		if placeholderExemptFlags[f.Name] || exempt[f.Name] {
 			return
 		}
 		if bv, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bv.IsBoolFlag() {
@@ -241,6 +259,24 @@ func RunSessionGroup(args []string) int {
 // RunAudit `aiteam audit` 直接执行（§4.6 一级命令，无二级动词）。
 func RunAudit(args []string) int {
 	return runAudit(context.Background(), args, "")
+}
+
+// RunRoleGroup `aiteam role <动词>` 分发（M-55，task-target-register T1：格=预
+// 登记资源，对称 column 族两动词 register/list）。
+func RunRoleGroup(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "用法: aiteam role <register|list> [参数]（"+identityUsage+"；身份四参一参两用=目标格域）")
+		return 2
+	}
+	switch args[0] {
+	case "register":
+		return runRoleRegister(context.Background(), args[1:], "")
+	case "list":
+		return runRoleList(context.Background(), args[1:], "")
+	default:
+		fmt.Fprintf(os.Stderr, "ERROR: 未知 role 动词 %q\n用法: aiteam role <register|list>\n", args[0])
+		return 2
+	}
 }
 
 // RunProgressGroup `aiteam progress [list]` 分发（FR23 + §2.2 #31/#32）：无二级

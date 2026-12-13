@@ -41,6 +41,12 @@ type sendRequest struct {
 	} `json:"target"`
 	Level string `json:"level"`
 	Body  string `json:"body"`
+	// AllowNew 显式强投（M-55，task-target-register T3）：direct 目标 role 该栏
+	// 从未出现时默认 404 target_not_found（错名新格当场 4xx+近邻候选）；本键 true
+	// 跳过校验直投——预派场景兜底正路=总控先 role register 登记再发令，allow-new
+	// 显式逃生不猜不回退（语义=「我确认要新建此格」）。缺省 false（wire 契约：
+	// 旧客户端零感知，行为变化=用户可感知已呈批）。
+	AllowNew bool `json:"allow_new,omitempty"`
 }
 
 // sendMessageData 端点 #9 响应 data（§2.2 #9 恰四字段：seq=全局唯一序号 AC5.1、
@@ -147,6 +153,31 @@ func (s *Server) handleMessageSend(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if rejectArchivedDomain(w, targetRef, resolveProj, targetCol) {
+				return
+			}
+		}
+		// 投递端格预登记校验（M-55，task-target-register T3）：目标 role 在目标栏
+		// registry∪sessions 从未出现 → 404 target_not_found+近邻候选（-/_ 归一变体
+		// 命中指认，对家实案 executor-A↔executor_A 同款形态错根治面；无变体命中
+		// 回退该栏全清单教学）+--allow-new 教学句；allow_new=true 显式强投跳过
+		// （不猜不回退，预派场景总控正路=先 role register）。位置=目标域校验后、
+		// agent_conflict 之前（未登记格无从谈格内冲突）；bus/chat 分支不拦（bus 无
+		// 目标角色、chat 定点到具体会话行，本就不同消费语义）。
+		if !req.AllowNew {
+			known, err := s.st.RoleKnown(targetRef.ProjectID, targetRef.ColumnID, role)
+			if err != nil {
+				s.writeStoreError(w, err)
+				return
+			}
+			if !known {
+				knownRoles, listErr := s.st.ListKnownRoles(targetRef.ProjectID, targetRef.ColumnID)
+				if listErr != nil {
+					s.writeStoreError(w, listErr)
+					return
+				}
+				types.WriteError(w, http.StatusNotFound, types.CodeTargetNotFound,
+					fmt.Sprintf("目标 role %q 在栏目 %s 未预登记（该 role 该栏从未出现）——%s；预派新格正路=总控先 aiteam role register 登记再发令，确认新建走 --allow-new 显式强投",
+						role, targetCol, roleNearbyHint(role, knownRoles)))
 				return
 			}
 		}

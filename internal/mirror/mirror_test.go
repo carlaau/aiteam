@@ -237,3 +237,68 @@ func TestNoGitignore(t *testing.T) {
 		}
 	})
 }
+
+// TestFindGitRoot M-54③（task-m54-watch-enhance T3）git 根向上探测：从 start 逐级
+// 向上找 .git 条目（目录=普通仓/单文件=worktree·submodule 形态均算命中锚），命中
+// 返回该级绝对路径；到卷根未命中=ok false（send 调用方回落 CWD 现行为）。零外部
+// 依赖（不 spawn git——候裁 c 定案手动探测）。
+func TestFindGitRoot(t *testing.T) {
+	t.Run("嵌套起点命中回根", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+			t.Fatalf("预置 .git 目录失败: %v", err)
+		}
+		deep := filepath.Join(root, "a", "b", "c")
+		if err := os.MkdirAll(deep, 0o755); err != nil {
+			t.Fatalf("预置嵌套目录失败: %v", err)
+		}
+		got, ok := FindGitRoot(deep)
+		if !ok {
+			t.Fatalf("FindGitRoot(%q) 未命中，期望命中 %q", deep, root)
+		}
+		if got != root {
+			t.Errorf("FindGitRoot = %q，期望 git 根 %q", got, root)
+		}
+	})
+	t.Run("中途一级命中不再上探", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+			t.Fatalf("预置 .git 失败: %v", err)
+		}
+		sub := filepath.Join(root, "sub")
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatalf("预置子目录失败: %v", err)
+		}
+		if got, ok := FindGitRoot(sub); !ok || got != root {
+			t.Errorf("FindGitRoot = %q,%v，期望 %q,true（一级命中即返）", got, ok, root)
+		}
+	})
+	t.Run("起点自身即根", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+			t.Fatalf("预置 .git 失败: %v", err)
+		}
+		if got, ok := FindGitRoot(root); !ok || got != root {
+			t.Errorf("FindGitRoot = %q,%v，期望起点本身 %q,true", got, ok, root)
+		}
+	})
+	t.Run("git 文件形态 worktree 亦命中", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: elsewhere\n"), 0o644); err != nil {
+			t.Fatalf("预置 .git 文件失败: %v", err)
+		}
+		if got, ok := FindGitRoot(root); !ok || got != root {
+			t.Errorf("FindGitRoot = %q,%v，期望 .git 文件形态命中 %q", got, ok, root)
+		}
+	})
+	t.Run("未命中返回 false", func(t *testing.T) {
+		root := t.TempDir()
+		deep := filepath.Join(root, "x")
+		if err := os.MkdirAll(deep, 0o755); err != nil {
+			t.Fatalf("预置目录失败: %v", err)
+		}
+		if got, ok := FindGitRoot(deep); ok {
+			t.Errorf("FindGitRoot = %q,%v，期望无 .git 树 ok=false", got, ok)
+		}
+	})
+}

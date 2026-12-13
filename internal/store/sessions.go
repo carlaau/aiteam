@@ -125,16 +125,37 @@ func (s *Store) UpsertSession(projectID, columnID int64, name, role string) (Ses
 	defer func() { _ = tx.Rollback() }()
 
 	// ① 旧行探测：拿 upsert 前 role（D5 before 值）与存在性（首调判定）。
+	//    M-52 P3② 起取全行——跳写分支（DO UPDATE WHERE false → RETURNING 零行，
+	//    SQLite 实证不返回旧行）回落构造返回面用。
 	var oldRole sql.NullString
+	var oldRow Session
 	err = tx.QueryRow(
-		`SELECT role FROM sessions WHERE project_id = ? AND column_id = ? AND name = ?`,
+		`SELECT id, project_id, column_id, name, role, last_seen_at, created_at
+		 FROM sessions WHERE project_id = ? AND column_id = ? AND name = ?`,
 		projectID, columnID, name,
-	).Scan(&oldRole)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return SessionUpsert{}, fmt.Errorf("store: 探测会话 %q 旧值失败: %w", name, err)
+	).Scan(&oldRow.ID, &oldRow.ProjectID, &oldRow.ColumnID, &oldRow.Name, &oldRow.Role, &oldRow.LastSeenAt, &oldRow.CreatedAt)
+	oldExists := true
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return SessionUpsert{}, fmt.Errorf("store: 探测会话 %q 旧值失败: %w", name, err)
+		}
+		oldExists = false
+	}
+	if oldExists {
+		oldRole = sql.NullString{String: oldRow.Role, Valid: true}
 	}
 
-	// ② §7.1 upsert SQL 原样 + RETURNING 返回库中真实行（模板惯例）。
+	// ② §7.1 upsert SQL + RETURNING 返回库中真实行（模板惯例）。
+	//    M-52 P3② 幂等收敛：DO UPDATE 加 WHERE（last_seen 与 role 均无差异时跳
+	//    写）——面板/MCP 轮询双请求（摘要+事件）同拍到达各自触发中间件 upsert，
+	//    last_seen_at 副作用双计（写放大）；NowUTC 秒级精度下同拍双请求 excluded
+	//    值相同 → 第二次跳写（副作用一次）。行为面=心跳语义不变：同秒双写与单写
+	//    对失联判定零差异；role 差异（D5 静默覆盖）与跨秒心跳刷新均命中 WHERE
+	//    照常生效。跳写分支 RETURNING 零行（SQLite 实证：WHERE false 整个 DO
+	//    UPDATE 跳过）——此时库中行内容=入参内容（跳写条件=两列皆同值），回落
+	//    ①探测行构造返回（role/last_seen 取入参同值，created_at 取库中首插真值），
+	//    upsert 语义「返回库中真实行」零破坏；Created/RoleChanged 判定走①探测
+	//    不受影响。
 	//    project_id/column_id 不存在时 FK 约束失败（foreign_keys=ON）原样包装——
 	//    中间件先行校验存在性（§7.1 步骤 1），此处为数据面兜底。
 	row := tx.QueryRow(
@@ -142,12 +163,24 @@ func (s *Store) UpsertSession(projectID, columnID int64, name, role string) (Ses
 		 VALUES (?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(project_id, column_id, name) DO UPDATE
 		   SET last_seen_at = excluded.last_seen_at, role = excluded.role
+		   WHERE sessions.last_seen_at <> excluded.last_seen_at
+		      OR sessions.role <> excluded.role
 		 RETURNING id, project_id, column_id, name, role, last_seen_at, created_at`,
 		projectID, columnID, name, role, now, now,
 	)
 	var got Session
 	err = row.Scan(&got.ID, &got.ProjectID, &got.ColumnID, &got.Name, &got.Role, &got.LastSeenAt, &got.CreatedAt)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
+		// 跳写分支（幂等命中）：无旧行时理论不可达（首插必走 INSERT 命中
+		// RETURNING）——防御面回落零值行构造（数据面兜底惯例）。
+		if !oldExists {
+			return SessionUpsert{}, fmt.Errorf("store: upsert 会话 %q 跳写且无旧行（不可达态）", name)
+		}
+		got = Session{
+			ID: oldRow.ID, ProjectID: oldRow.ProjectID, ColumnID: oldRow.ColumnID,
+			Name: oldRow.Name, Role: role, LastSeenAt: now, CreatedAt: oldRow.CreatedAt,
+		}
+	} else if err != nil {
 		return SessionUpsert{}, fmt.Errorf("store: upsert 会话 %q 失败: %w", name, err)
 	}
 	if err := tx.Commit(); err != nil {

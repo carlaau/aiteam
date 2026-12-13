@@ -807,6 +807,10 @@ func TestPollCrossGridHintAC1(t *testing.T) {
 	addr := startRegTestServer(t)
 	root := t.TempDir()
 	ctx := context.Background()
+	// M-55 双校验适配：目标格 executor_A 变体显式登记（「已登记世界」模拟）。
+	runWantCode(t, "role register executor_A", 0, func() int {
+		return runRoleRegister(ctx, append(regIdentityArgs(), "--role", "executor_A"), addr)
+	})
 	for i := 0; i < 3; i++ {
 		sendOK(t, addr, root, "--to-role", "executor_A", "--body", fmt.Sprintf("给 executor_A 的第 %d 条", i+1))
 	}
@@ -856,6 +860,10 @@ func TestPollCrossGridHintZeroNoise(t *testing.T) {
 	addr := startRegTestServer(t)
 	root := t.TempDir()
 	ctx := context.Background()
+	// M-55 双校验适配：他格 executor_A 变体显式登记（「已登记世界」模拟）。
+	runWantCode(t, "role register executor_A", 0, func() int {
+		return runRoleRegister(ctx, append(regIdentityArgs(), "--role", "executor_A"), addr)
+	})
 	executor := identityArgsAs("executor-sess", "executor")
 
 	// ① 空域：无任何消息 → stderr 零输出、stdout 摘要照常。

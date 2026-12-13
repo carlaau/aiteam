@@ -18,3 +18,22 @@ var WebFS embed.FS
 
 //go:embed skills
 var SkillsFS embed.FS
+
+// PluginPanelFS 内嵌插件面板静态源（plugin-panel/ 目录：panel.html，v0.5.2
+// Phase 3 T2）。面板 HTML 不进插件包（插件=纯配置壳），随 aiteam 二进制分发，
+// internal/cli 的 mcp 装配经 PluginPanelHTML 消费、`aiteam mcp` 的
+// resources/read 以 text/html;profile=mcp-app 全文吐出。目录级 embed 新增面板
+// 静态资产零改动自动进。
+
+//go:embed plugin-panel
+var PluginPanelFS embed.FS
+
+// PluginPanelHTML 面板 HTML 全文（embed 单文件读取）。err 仅防御性——embed
+// 编译期保证文件存在，运行时不可达；装配面拿到 err 按 fail 链路退（不静默吞）。
+func PluginPanelHTML() (string, error) {
+	b, err := PluginPanelFS.ReadFile("plugin-panel/panel.html")
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}

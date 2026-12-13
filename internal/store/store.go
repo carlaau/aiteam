@@ -79,6 +79,21 @@ var migrations = []migration{
   CHECK (state != 'failed' OR fail_reason != ''),
   UNIQUE (project, column_code, session, role, event_seq)
 )`},
+	// v0.5.2-M55 会话格预登记表（M-55，task-target-register T1）：格=预登记资源
+	// （户口本，总控=户籍警）——声明端/投递端双校验共用判定源（错名新格当场 4xx+
+	// 近邻候选，「静默建格幽灵格」根治；存量迁移=方案 c 双轨：sessions 不自动转
+	// 预登记，历史出现即幂等放行）。表 DDL 单源在本迁移（IF NOT EXISTS 幂等），
+	// 不入 schema.sql——沿用 v4/v5 条目论证：发布后整表增补改 v1 冻结基线只会让
+	// 存量库（永不重跑 v1）缺表。CRUD 与双轨判存见 role_registry.go。
+	{6, `CREATE TABLE IF NOT EXISTS role_registry (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id),
+  column_id  INTEGER NOT NULL REFERENCES columns(id),
+  role       TEXT    NOT NULL,                             -- 格角色（形态校验=中间件①′三形态，本表不重复硬校验）
+  session    TEXT    NOT NULL DEFAULT '',                  -- 登记时默认会话名（观测/教学面，可空）
+  created_at TEXT    NOT NULL,
+  UNIQUE (project_id, column_id, role)
+)`},
 }
 
 // SchemaVersion 当前 schema 最新版本号（=migrations 末条 version，版本连续 1..N）。

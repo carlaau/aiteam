@@ -175,6 +175,11 @@ func NewServer(st *store.Store, cfg *config.ServerConfig, version string) http.H
 	s.handle(http.MethodPost, "/api/v1/sentinels", s.handleSentinelRegister)
 	s.handle(http.MethodPost, "/api/v1/sentinels/{id}/poll", s.handleSentinelPoll)
 	s.handle(http.MethodDelete, "/api/v1/sentinels/{id}", s.handleSentinelDelete)
+	// role 预登记域（M-55，task-target-register T1）：格=预登记资源（总控=户籍警
+	// role register+role list 观测），声明端/投递端双校验共用判定源；自举豁免面
+	// 见 middleware heartbeatExemptSystemActions（对称 projects 先例）。
+	s.handle(http.MethodPost, "/api/v1/roles", s.handleRoleRegister)
+	s.handle(http.MethodGet, "/api/v1/roles", s.handleRoleList)
 	// 状态聚合（§2.2 #17，B3-5）：CLI status 与看板首屏同源数据口（AC14.1），
 	// mode=column 单栏目过滤同函数透传。
 	s.handle(http.MethodGet, "/api/v1/status", s.handleStatus) // #17

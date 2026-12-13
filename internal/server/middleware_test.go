@@ -66,7 +66,24 @@ func seedProjectColumn(t *testing.T, st *store.Store, projCode, projStatus, colC
 		t.Fatalf("插入栏目夹具 %q 失败: %v", colCode, err)
 	}
 	columnID, _ = res.LastInsertId()
+	// M-55 双校验适配（测试域=「已登记世界」模拟）：本 helper 建的栏目统一预登记
+	// executor+controller 两格（迁移 v6 role_registry）——既有夹具测试本就运行在
+	// 「总控已登记后」的世界，helper 一次登记免逐测试补丁（个别测「未登记拒绝」
+	// 的用例用未登记 role 如 executor_new，不经此二格，判定互不影响）。
+	registerDefaultRoles(t, st, projectID, columnID, ts)
 	return projectID, columnID
+}
+
+// registerDefaultRoles M-55 夹具共用登记面（seedProjectColumn/seedColumnOnly 两
+// 建栏 helper 共用）：executor+controller 两格预登记（迁移 v6 role_registry）。
+// 幂等登记（同键重放零写）——同栏二次建夹具不冲突。
+func registerDefaultRoles(t *testing.T, st *store.Store, projectID, columnID int64, ts string) {
+	t.Helper()
+	for _, regRole := range []string{"executor", "controller"} {
+		if _, _, err := st.RegisterRole(projectID, columnID, regRole, "", ts); err != nil {
+			t.Fatalf("预登记夹具 %s 失败: %v", regRole, err)
+		}
+	}
 }
 
 // doHeartbeatReq 发起带身份四头的请求；proj/col/sess/role 任一传空串=省略该头
@@ -368,6 +385,11 @@ func TestAutoRegisterAudit(t *testing.T) {
 func TestRoleChangeAudit(t *testing.T) {
 	h, st := newTestEnv(t)
 	pid, cid := seedProjectColumn(t, st, "p-a", store.ProjectStatusActive, "05", store.ColumnStatusActive)
+	// M-55 双校验适配：换 role 目标格 executor_A@05 显式登记（「已登记世界」模拟
+	// ——默认两格不含变体 role）。
+	if _, _, err := st.RegisterRole(pid, cid, "executor_A", "", "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatalf("预登记 executor_A 失败: %v", err)
+	}
 
 	injectFixedClock(t, "2026-01-01T08:00:00Z")
 	doProbe(t, h, http.MethodGet, "/api/v1/no-such-endpoint", "p-a", "05", "executor-A", "executor")
@@ -488,7 +510,14 @@ func TestRolePrefixValidation(t *testing.T) {
 	h, st := newTestEnv(t)
 	// 夹具仅供正例/边界放行后穿过存在性校验（探针证据链完整）；反例在 role
 	// 校验处短路（先于存在性校验），有无夹具不影响 400 断言。
-	seedProjectColumn(t, st, "p-a", store.ProjectStatusActive, "05", store.ColumnStatusActive)
+	pid, cid := seedProjectColumn(t, st, "p-a", store.ProjectStatusActive, "05", store.ColumnStatusActive)
+	// M-55 双校验适配：正例 executor_A 与边界 executor_（空标识）@05 显式登记
+	// （「已登记世界」模拟——默认两格不含变体 role）。
+	for _, regRole := range []string{"executor_A", "executor_"} {
+		if _, _, err := st.RegisterRole(pid, cid, regRole, "", "2026-01-01T00:00:00Z"); err != nil {
+			t.Fatalf("预登记 %s 失败: %v", regRole, err)
+		}
+	}
 
 	// 反例：规约外 role → 400 invalid_role（错误码 + 错误信息含实际值与形态说明）。
 	for _, role := range []string{"worker", "admin"} {

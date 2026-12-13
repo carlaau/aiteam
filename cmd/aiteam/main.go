@@ -50,6 +50,9 @@ func main() {
 	case "column":
 		// §4.3 登记组 column 族
 		os.Exit(cli.RunColumnGroup(os.Args[2:]))
+	case "role":
+		// M-55 登记组 role 族（格=预登记资源，对称 column 族 register/list）
+		os.Exit(cli.RunRoleGroup(os.Args[2:]))
 	case "session":
 		// §4.6 辅助：session list（心跳面）
 		os.Exit(cli.RunSessionGroup(os.Args[2:]))
@@ -76,6 +79,15 @@ func main() {
 	case "status":
 		// §4.2 观测命令（B3 范围）：单栏目四项（缺省）/全局一行式（--global）
 		os.Exit(cli.RunStatus(os.Args[2:]))
+	case "hook":
+		// hook 观测层（v0.5.2 Phase 1 T1）：zcode 宿主 Stop/PostToolUse hook 入口
+		// （heartbeat 写心跳文件+哨兵自检补挂 / action 追加动作事件），退出码映射
+		// 在组入口内完成（§4.7）
+		os.Exit(cli.RunHookGroup(os.Args[2:]))
+	case "mcp":
+		// MCP server（v0.5.2 Phase 2/M-37）：stdio JSON-RPC 三方法+四工具
+		// （send/poll/ack/status 身份默认值机制），退出码映射在 cli 内完成（§4.7）
+		os.Exit(cli.RunMCP(os.Args[2:]))
 	default:
 		usage()
 	}
@@ -151,6 +163,8 @@ func usage() {
   watch     哨兵值守 <信箱轮询>（B3 范围）
   status    状态观测 <单栏目|global>（B3 范围）
   keeper    哨兵保活代理 --config <路径>（b1 范围）
+  hook      hook 观测层 <heartbeat|action>（v0.5.2 Phase 1：Stop/PostToolUse hook 入口）
+  mcp       MCP server（stdio，四工具 send/poll/ack/status；身份四参=缺省身份）
 `)
 	os.Exit(2)
 }

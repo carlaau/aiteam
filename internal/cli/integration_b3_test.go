@@ -16,6 +16,7 @@ import (
 	"aiteam/internal/config"
 	"aiteam/internal/server"
 	"aiteam/internal/store"
+	"aiteam/internal/types"
 )
 
 // 观测域全链集成验收（B3-8，纯测试收口零实现代码——status.go 四处自含 SQL 的
@@ -101,7 +102,26 @@ func startB3IntegrationServer(t *testing.T) (*store.Store, string, *b3Counters) 
 		store.AuditEntry{Action: store.AuditColumnRegister, Detail: "{}"}); err != nil {
 		t.Fatalf("seed 引导栏目失败: %v", err)
 	}
+	seedExecutorRole(t, st, regAuthProject, regAuthColumn)
 	return st, ts.URL, cnt
+}
+
+// seedExecutorRole M-55 双校验适配共用面（task-target-register）：store 直插域
+// 预登记 executor 格（「已登记世界」模拟——send --to-role executor 全链通行；
+// controller 身份走豁免零登记需求）。幂等登记，重复调用零副作用。
+func seedExecutorRole(t *testing.T, st *store.Store, projectCode, columnCode string) {
+	t.Helper()
+	var projID, colID int64
+	if err := st.DB.QueryRow(`SELECT id FROM projects WHERE code = ?`, projectCode).Scan(&projID); err != nil {
+		t.Fatalf("seed 查询项目 id 失败: %v", err)
+	}
+	if err := st.DB.QueryRow(`SELECT id FROM columns WHERE project_id = ? AND code = ?`,
+		projID, columnCode).Scan(&colID); err != nil {
+		t.Fatalf("seed 查询栏目 id 失败: %v", err)
+	}
+	if _, _, err := st.RegisterRole(projID, colID, "executor", "", types.NowUTC()); err != nil {
+		t.Fatalf("seed 预登记 executor 格失败: %v", err)
+	}
 }
 
 // b3WatchArgs watch 身份四参（watch-sess/executor——与 send 方 cli-test-session

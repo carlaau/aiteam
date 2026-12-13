@@ -11,6 +11,8 @@ import (
 
 	"errors"
 
+	"fmt"
+
 	"log/slog"
 
 	"net/http"
@@ -39,6 +41,12 @@ import (
 var heartbeatExemptPaths = map[string]bool{
 	"/api/v1/ping":    true,
 	"/api/v1/version": true,
+	// M-55（task-target-register T1）：role register/list 完全豁免（对称 ping/
+	// version 无会话语义面）——登记自举死锁防线：CLI role register 复用身份四参
+	// 表达目标格（--role executor_B=登记 executor_B 格），带四头请求若走心跳链会
+	// 被 ②′ 声明端校验拦（要登记的格恰是未登记格=自举死锁）；登记端点操作者身份
+	// 零消费（目标格全在 body/query），整段跳过。
+	"/api/v1/roles": true,
 }
 
 // heartbeatExemptSystemActions 系统动作豁免表（B2 首任务前置修，总控裁定
@@ -214,6 +222,36 @@ func (s *Server) sessionHeartbeat(next http.Handler) http.Handler {
 				types.WriteError(w, http.StatusInternalServerError, types.CodeInternalError, "会话存在性校验失败")
 			}
 			return
+		}
+
+		// ②′ 声明端格预登记校验（M-55，task-target-register T2）：该 role 在该栏
+		// registry∪sessions 从未出现 → 404 role_not_registered+该栏已存在格清单+
+		// 登记命令教学句（M-43 自指提示同款教育面）——错名新格声明当场 4xx，
+		// 「静默收错格」根治。controller 豁免（候裁 b：总线发起位常自有+bootstrap
+		// 死锁规避——空项目 registry 空时总控声明必须先行放行）；存量 sessions 命中
+		// 幂等放行（方案 c 双轨——升级后现役窗零打断）。
+		if role != "controller" {
+			known, err := s.st.RoleKnown(ref.ProjectID, ref.ColumnID, role)
+			if err != nil {
+				slog.Error("声明端格判存失败", "err", err)
+				types.WriteError(w, http.StatusInternalServerError, types.CodeInternalError, "声明端格判存失败")
+				return
+			}
+			if !known {
+				roles, listErr := s.st.ListKnownRoles(ref.ProjectID, ref.ColumnID)
+				if listErr != nil {
+					slog.Error("声明端格清单查询失败", "err", listErr)
+					roles = nil // 清单失败不阻塞拒绝主语义——教学面降级为空
+				}
+				detail := ""
+				if len(roles) > 0 {
+					detail = "本栏目已存在格：" + strings.Join(roles, "、") + "；"
+				}
+				types.WriteError(w, http.StatusNotFound, types.CodeRoleNotRegistered,
+					fmt.Sprintf("身份 role %q 在栏目 %s 未预登记（该 role 该栏从未出现）——%s找总控执行 aiteam role register --project %s --column %s --role %s 登记后重试",
+						role, colCode, detail, projCode, colCode, role))
+				return
+			}
 		}
 
 		// ③ upsert（§7.1 步骤 2 SQL 在 store 层）：四头非空已由 ① 保证、

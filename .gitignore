@@ -34,3 +34,4 @@ node_modules/
 
 # worktrees（AI 隔离工作区）
 .worktrees/
+.zcode/
