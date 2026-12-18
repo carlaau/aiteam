@@ -18,6 +18,7 @@ import (
 	"aiteam/internal/config"
 	"aiteam/internal/server"
 	"aiteam/internal/store"
+	"aiteam/internal/types"
 )
 
 // ErrUsage 各子命令共享的用法错误哨兵（serve/init/backup…）：子命令层标记
@@ -160,6 +161,14 @@ func serve(ctx context.Context, args []string, ready func(addr string)) error {
 	st, err := store.Open(dbPath)
 	if err != nil {
 		return fmt.Errorf("打开数据库失败: %w", err)
+	}
+	// 绑定表清理（task-cleanup-s6s7 T1）：迁移后顺手 prune 超期死窗行——启动低频
+	// 面，失败仅 Warn 不阻塞启动（清理是治理面非正确性闸；30 天阈值+重开窗重声明
+	// 自愈语义见运维册 §十四）。
+	if n, perr := st.PruneBindings(types.NowUTC()); perr != nil {
+		slog.Warn("绑定表启动清理失败（不阻塞启动）", "err", perr)
+	} else if n > 0 {
+		slog.Info("绑定表启动清理完成", "pruned", n)
 	}
 
 	handler := server.NewServer(st, cfg, server.Version)

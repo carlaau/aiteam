@@ -26,7 +26,10 @@ type RoleRegistryEntry struct {
 }
 
 // RegisterRole 登记合法格（幂等）：同 (project_id,column_id,role) 键命中返回
-// 既有行（created=false，零写——首登 created_at/session 保留）+created=true 新插。
+// 既有行（created=false，零写——首登 created_at 保留）+created=true 新插。
+// M-58 幂等补绑例外：既有行 session 为空（role 格先登记）且本次 session 非空
+// 时补绑窗名（UPDATE 单列——「格先登记、窗后绑定」两步走动线；一格一人闸在
+// handler 层上游已拦「非空→非空」换绑，本分支只放行空→非空的信息增量）。
 // 空白 role 本地拒 ErrRoleInvalid；幽灵 project/column id 由 FK 兜底拒
 // （handler 先行解析 404 project_not_found/column_not_found，本层防御性收尾）。
 func (s *Store) RegisterRole(projectID, columnID int64, role, session, now string) (RoleRegistryEntry, bool, error) {
@@ -44,6 +47,28 @@ func (s *Store) RegisterRole(projectID, columnID int64, role, session, now strin
 		projectID, columnID, role,
 	).Scan(&existing.ID, &existing.Role, &existing.Session, &existing.CreatedAt)
 	if err == nil {
+		if existing.Session == "" && session != "" {
+			// M-58 幂等补绑：空窗 role 格补绑窗名（一格一人闸上游保证 existing
+			// 非空窗时进不到这里——handler 先拒第二窗名）。
+			if _, err := s.DB.Exec(`UPDATE role_registry SET session = ? WHERE id = ?`, session, existing.ID); err != nil {
+				return RoleRegistryEntry{}, false, fmt.Errorf("store: 窗名补绑失败: %w", err)
+			}
+			existing.Session = session
+			return existing, false, nil
+		}
+		if existing.Session != "" && session == "" {
+			// M-58 审查 P2-1（Phase B T7）撤绑：已绑窗名格以空 session 显式清空
+			// 放行——「撤旧绑新」换名动线的命令面（原幂等零写静默 no-op=教学句
+			// 指向不存在操作死路）。清空即放行无欠账前置核（预审定案：欠账归格
+			// 〔ack_positions consumer=role〕不归窗名登记——撤绑不动格/不动
+			// sessions 行/位点欠账零丢失；撤绑不动 session_bindings 绑定表独立
+			// 权威，P2-6 定案，文案提示归 handler 面）。
+			if _, err := s.DB.Exec(`UPDATE role_registry SET session = '' WHERE id = ?`, existing.ID); err != nil {
+				return RoleRegistryEntry{}, false, fmt.Errorf("store: 窗名撤绑失败: %w", err)
+			}
+			existing.Session = ""
+			return existing, false, nil
+		}
 		return existing, false, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -148,4 +173,89 @@ func (s *Store) ListKnownRoles(projectID, columnID int64) ([]string, error) {
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// WindowKnown 窗名白名单判存（M-58，task-session-register T1）：该窗名在同坐标
+// 「出现过」=role_registry.session 有非空预登记行（登记面）∪ sessions.name 有
+// 历史行（存量面）双轨任一命中——窗=总控预注册白名单制，未命中即拦
+// （session_not_registered）。role 格登记（session 空值行）不参与窗名白名单
+// （候裁 d：空值行仅参与 RoleKnown 格判存）。空 session 快速 false。
+func (s *Store) WindowKnown(projectID, columnID int64, session string) (bool, error) {
+	session = strings.TrimSpace(session)
+	if session == "" {
+		return false, nil
+	}
+	var hit int
+	err := s.DB.QueryRow(
+		`SELECT 1 FROM role_registry WHERE project_id = ? AND column_id = ? AND session <> '' AND session = ?`,
+		projectID, columnID, session,
+	).Scan(&hit)
+	if err == nil {
+		return true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("store: 预登记窗名判存失败: %w", err)
+	}
+	err = s.DB.QueryRow(
+		`SELECT 1 FROM sessions WHERE project_id = ? AND column_id = ? AND name = ? LIMIT 1`,
+		projectID, columnID, session,
+	).Scan(&hit)
+	if err == nil {
+		return true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("store: 存量窗名判存失败: %w", err)
+	}
+	return false, nil
+}
+
+// RegisteredWindowOf 同坐标同 role 的已绑窗名（M-58 一格一人闸判定源，登记端
+// 消费）：registry.session 非空行的 session 值；未绑=（"",false,nil）——role 格
+// 预登记（session 空）不算窗名绑定。一格一人=同 role 至多一窗名，第二窗名登记
+// 拒绝（session_window_conflict）；幂等重放同窗名由 RegisterRole 既有前置查放行。
+func (s *Store) RegisteredWindowOf(projectID, columnID int64, role string) (string, bool, error) {
+	role = strings.TrimSpace(role)
+	if role == "" {
+		return "", false, nil
+	}
+	var win string
+	err := s.DB.QueryRow(
+		`SELECT session FROM role_registry WHERE project_id = ? AND column_id = ? AND role = ? AND session <> ''`,
+		projectID, columnID, role,
+	).Scan(&win)
+	if err == nil {
+		return win, true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", false, fmt.Errorf("store: 已绑窗名查询失败: %w", err)
+	}
+	return "", false, nil
+}
+
+// ColumnHasAnyIdentity 空栏缝判定源（M-58 候裁 a 空栏缝制）：registry∪sessions
+// 任一行=非空栏（全 role 含 controller 照判存）；双空=空栏（controller 首建
+// bootstrap 缝放行——总控 role register 经 roles 完全豁免通道登记后，缝自然闭合）。
+func (s *Store) ColumnHasAnyIdentity(projectID, columnID int64) (bool, error) {
+	var hit int
+	err := s.DB.QueryRow(
+		`SELECT 1 FROM role_registry WHERE project_id = ? AND column_id = ? LIMIT 1`,
+		projectID, columnID,
+	).Scan(&hit)
+	if err == nil {
+		return true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("store: 预登记空栏判定失败: %w", err)
+	}
+	err = s.DB.QueryRow(
+		`SELECT 1 FROM sessions WHERE project_id = ? AND column_id = ? LIMIT 1`,
+		projectID, columnID,
+	).Scan(&hit)
+	if err == nil {
+		return true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("store: 存量空栏判定失败: %w", err)
+	}
+	return false, nil
 }

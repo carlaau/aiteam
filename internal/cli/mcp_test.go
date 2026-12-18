@@ -13,29 +13,23 @@ import (
 	"aiteam/internal/mcp"
 )
 
-// internal/cli/mcp 命令装配测试（v0.5.2 Phase 2 T2，TDD 先红后绿）：RunMCP
-// 参数面（身份四参必填=工具调用缺省身份，缺参退 2 不起环）+ 端到端组装
-// （flag→client→mcp.Server.Serve 注入 IO，真 serve 挂 httptest——与 B1 命令
-// 同款 serverOverride 注入惯例）。
+// internal/cli/mcp 命令装配测试（v0.5.2 Phase 2 T2，TDD 先红后绿；M-60 T3 起
+// 身份四参改可选）：RunMCP 参数面（裸形态合法起环=无启动默认，面板/推送降级、
+// 四工具走 _meta 绑定解析/显式传）+ 端到端组装（flag→client→mcp.Server.Serve
+// 注入 IO，真 serve 挂 httptest——与 B1 命令同款 serverOverride 注入惯例）。
 
-// TestRunMCPMissingIdentityUsageError 身份四参缺任一 = 用法错误退 2（CLI 惯例
-// 同款，不起 stdio 主环不发网络请求；CLI 阶段错误走 fail()→os.Stderr，与协议
-// 面 diag 注入通道分立——故 stderr 断言走 captureStdoutStderr 夹具）。
-func TestRunMCPMissingIdentityUsageError(t *testing.T) {
+// TestRunMCPBareStartEOF 裸形态（零身份参）合法起环：stdin 空 EOF 即正常收场
+// 退 0（M-60 T3 四参可选——旧「缺身份退 2」语义随本批反转；无启动默认时工具
+// 调用的硬错在协议面表达，不起环阶段不拦）。
+func TestRunMCPBareStartEOF(t *testing.T) {
 	var out, diag bytes.Buffer
 	var code int
-	_, stderr := captureStdoutStderr(t, func() {
+	captureStdoutStderr(t, func() {
 		code = runMCP(context.Background(), nil, "",
 			strings.NewReader(""), &out, &diag)
 	})
-	if code != 2 {
-		t.Errorf("退出码 = %d, want 2（缺身份退 2）", code)
-	}
-	if stderr == "" {
-		t.Errorf("stderr 为空, want 用法提示")
-	}
-	if out.Len() != 0 {
-		t.Errorf("stdout = %q, want 空（未起环）", out.String())
+	if code != 0 {
+		t.Errorf("退出码 = %d, want 0（裸形态 EOF 正常收场）", code)
 	}
 }
 

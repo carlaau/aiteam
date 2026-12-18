@@ -186,6 +186,10 @@ func TestIntegrationMCPStdioFullChain(t *testing.T) {
 	writeLine(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aiteam_poll","arguments":{}}}`)
 	resp = readResp("步⑤poll", "4")
 	text = toolCallText(t, "步⑤poll", resp, false)
+	// M-60 T6：2xx 结果尾行带 identity=… 回显——JSON 对拍面剥尾行。
+	if i := strings.LastIndex(text, "\nidentity="); i >= 0 {
+		text = text[:i]
+	}
 	var pollData struct {
 		MailboxPosition int64 `json:"mailbox_position"`
 		Messages        []struct {
@@ -216,7 +220,8 @@ func TestIntegrationMCPStdioFullChain(t *testing.T) {
 		`"arguments":{"seq":%s}}}`, seq))
 	resp = readResp("步⑥ack", "5")
 	text = toolCallText(t, "步⑥ack", resp, false)
-	if want := fmt.Sprintf("OK position=%s", seq); text != want {
+	// M-60 T6：2xx 结果尾行带 identity=… 回显——业务面断言剥尾行。
+	if want := fmt.Sprintf("OK position=%s", seq); strings.SplitN(text, "\n", 2)[0] != want {
 		t.Errorf("步⑥ ack 结果行 = %q, want %q（位点=信箱最大可见）", text, want)
 	}
 
@@ -226,6 +231,10 @@ func TestIntegrationMCPStdioFullChain(t *testing.T) {
 	writeLine(`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"aiteam_status","arguments":{}}}`)
 	resp = readResp("步⑦status", "6")
 	text = toolCallText(t, "步⑦status", resp, false)
+	// M-60 T6：JSON 对拍面剥回显尾行。
+	if i := strings.LastIndex(text, "\nidentity="); i >= 0 {
+		text = text[:i]
+	}
 	var statusData struct {
 		GeneratedAt string `json:"generated_at"`
 		Projects    []struct {
@@ -536,7 +545,8 @@ func TestIntegrationMCPResourcesChain(t *testing.T) {
 	writeLine(fmt.Sprintf(`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"aiteam_ack",`+
 		`"arguments":{"seq":%s}}}`, seq))
 	resp = readRespC("步⑥ack", "5")
-	if text = toolCallText(t, "步⑥ack", resp, false); text != "OK position="+seq {
+	// M-60 T6：2xx 结果尾行带 identity=… 回显——业务面断言剥尾行。
+	if text = toolCallText(t, "步⑥ack", resp, false); strings.SplitN(text, "\n", 2)[0] != "OK position="+seq {
 		t.Errorf("步⑥ ack = %q, want OK position=%s", text, seq)
 	}
 

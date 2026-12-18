@@ -266,7 +266,10 @@ func wantDataEmpty(t *testing.T, rr *httptest.ResponseRecorder) {
 // ghost 会话→201（B1 心跳中间件终态口径——缺头拦/隐式注册，见子用例注释）。
 func TestSentinelRegister(t *testing.T) {
 	h, st := newSentinelTestServer(t)
-	_, _, _ = fixtureSentinelDomain(t, st)
+	sentinelProj, sentinelCol, _ := fixtureSentinelDomain(t, st)
+	// M-58 窗名白名单适配：本域手插夹具不经公共建面 helper——统一预登记（广谱
+	// 窗名+executor/controller 两 role 格），ghost/watch-a 等声明窗名走闸放行。
+	registerDefaultRoles(t, st, sentinelProj, sentinelCol, sentinelT0)
 	injectFixedClock(t, sentinelT0)
 
 	// 1) 显式 interval_sec=5：3×5=15 ≤ 15 恰等边界放行（B3-T4 对哨兵失活阈值）→ 201，

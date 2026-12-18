@@ -122,6 +122,8 @@ func seedExecutorRole(t *testing.T, st *store.Store, projectCode, columnCode str
 	if _, _, err := st.RegisterRole(projID, colID, "executor", "", types.NowUTC()); err != nil {
 		t.Fatalf("seed 预登记 executor 格失败: %v", err)
 	}
+	// M-58 双闸适配：controller 格+窗名白名单广谱（helper 在 register_test.go）。
+	registerDefaultWindows(t, st, projID, colID)
 }
 
 // b3WatchArgs watch 身份四参（watch-sess/executor——与 send 方 cli-test-session
@@ -343,7 +345,7 @@ func TestIntegrationB3AckSuppressesHit(t *testing.T) {
 	ackOut, _ := runWantCode(t, "executor 一键 ack", 0, func() int {
 		return runAck(ctx, b3WatchArgs(), addr)
 	})
-	if want := fmt.Sprintf("OK position=%d\n", seq); ackOut != want {
+	if want := fmt.Sprintf("OK position=%d\n", seq); stripIdentityEcho(ackOut) != want {
 		t.Fatalf("ack 输出 = %q，期望 %q", ackOut, want)
 	}
 
@@ -515,7 +517,7 @@ func TestIntegrationB3PendingTracksSendAck(t *testing.T) {
 	ackOut, _ := runWantCode(t, "一键 ack", 0, func() int {
 		return runAck(ctx, b3WatchArgs(), addr)
 	})
-	if want := fmt.Sprintf("OK position=%d\n", seq); ackOut != want {
+	if want := fmt.Sprintf("OK position=%d\n", seq); stripIdentityEcho(ackOut) != want {
 		t.Fatalf("ack 输出 = %q，期望 %q", ackOut, want)
 	}
 	stdout, _ = runWantCode(t, "ack 后 status", 0, func() int {

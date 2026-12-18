@@ -593,7 +593,9 @@ func TestSendAgentConflictPassthrough(t *testing.T) {
 	addr := startRegTestServer(t)
 	root := t.TempDir()
 	ctx := context.Background()
-	for _, sess := range []string{"executor-P", "executor-Q"} {
+	// M-58 窗名白名单适配：双活探针窗名改已登记窗（白名单制下探针身份同须预
+	// 登记——双活语义不依赖具体窗名字面）。
+	for _, sess := range []string{"executor-A", "executor-B"} {
 		historyProbe(t, addr, sess, "executor", "")
 	}
 
@@ -603,8 +605,8 @@ func TestSendAgentConflictPassthrough(t *testing.T) {
 	})
 	for _, want := range []string{
 		"agent_conflict",
-		"executor-P 最后活跃 ",
-		"executor-Q 最后活跃 ",
+		"executor-A 最后活跃 ",
+		"executor-B 最后活跃 ",
 		" 前、预计 ",
 		" 后过期",
 		"活=失联阈值内（项目级可调）",
@@ -635,7 +637,10 @@ func TestSendBusMisuseHint(t *testing.T) {
 	ctx := context.Background()
 	// M-55 双校验适配：声明 role executor_A 变体显式登记（「已登记世界」模拟）。
 	runWantCode(t, "role register executor_A", 0, func() int {
-		return runRoleRegister(ctx, append(regIdentityArgs(), "--role", "executor_A"), addr)
+		// M-58 窗名绑定：integArgs 形态（身份 --session=目标窗名 executor_A 一参
+		// 两用——regIdentityArgs 已含 --session，重复 flag 首值 cli-test-session
+		// 胜出会绑错窗）。
+		return runRoleRegister(ctx, integArgs("management", "c01", "executor_A", "executor_A"), addr)
 	})
 
 	// ① executor_A（带后缀形态）发 bus：rc=0（bus 发送本身合法，服务端无角色
@@ -876,12 +881,14 @@ func TestSendDryRunMatchesSend(t *testing.T) {
 	})
 
 	// 文本面：实发=OK 行+摘要行两行，OK 行可解析（首行）且摘要行与 dry-run
-	// 输出逐字节一致（AC1④ 最强形态：同一渲染函数产出）。
+	// 输出逐字节一致（AC1④ 最强形态：同一渲染函数产出）。M-60 T6：人类输出
+	// OK 行+摘要行后带 identity=… 回显行——业务面断言剥离（回显行存在性归
+	// identity_env_test 专测）。
 	seq, ts := parseOKLine(t, sendOut)
 	if seq <= 0 || ts == "" {
 		t.Fatalf("实发 OK 行非法: seq=%d time=%q", seq, ts)
 	}
-	lines := strings.Split(strings.TrimRight(sendOut, "\n"), "\n")
+	lines := strings.Split(strings.TrimRight(stripIdentityEcho(sendOut), "\n"), "\n")
 	if len(lines) != 2 {
 		t.Fatalf("实发输出应 OK 行+摘要行共 2 行，实际 %q", sendOut)
 	}
@@ -930,7 +937,8 @@ func TestSendOutputSummary(t *testing.T) {
 		t.Fatalf("OK 行 seq/time 非法: seq=%d time=%q", seq, ts)
 	}
 	want := "目标解析：项目 " + regAuthProject + " 栏目 " + regAuthColumn + " → 角色格 executor｜direct + level block"
-	lines := strings.Split(strings.TrimRight(stdout, "\n"), "\n")
+	// M-60 T6：剥离 identity 回显行后比对（同上）。
+	lines := strings.Split(strings.TrimRight(stripIdentityEcho(stdout), "\n"), "\n")
 	if len(lines) != 2 || lines[1] != want {
 		t.Errorf("send 输出 = %q，期望 OK 行+摘要行（第二行 %q）", stdout, want)
 	}
@@ -1056,7 +1064,10 @@ func TestSendSessionAmbiguityHint(t *testing.T) {
 	ctx := context.Background()
 	// M-55 双校验适配：声明 role executor_A 变体显式登记（「已登记世界」模拟）。
 	runWantCode(t, "role register executor_A", 0, func() int {
-		return runRoleRegister(ctx, append(regIdentityArgs(), "--role", "executor_A"), addr)
+		// M-58 窗名绑定：integArgs 形态（身份 --session=目标窗名 executor_A 一参
+		// 两用——regIdentityArgs 已含 --session，重复 flag 首值 cli-test-session
+		// 胜出会绑错窗）。
+		return runRoleRegister(ctx, integArgs("management", "c01", "executor_A", "executor_A"), addr)
 	})
 	dead := closedServerAddr(t)
 	// 预注册 chat 目标会话（实发面①~④需要——chat 目标会话须已注册 §2.2 #9；

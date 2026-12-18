@@ -180,7 +180,7 @@ func TestAckFlow(t *testing.T) {
 	stdout, _ := runWantCode(t, "ack --seq", 0, func() int {
 		return runAck(ctx, append(regIdentityArgs(), "--seq", fmt.Sprintf("%d", seq2)), addr)
 	})
-	if want := fmt.Sprintf("OK position=%d\n", seq2); stdout != want {
+	if want := fmt.Sprintf("OK position=%d\n", seq2); stripIdentityEcho(stdout) != want {
 		t.Errorf("ack --seq 输出 = %q，期望 %q", stdout, want)
 	}
 	// AC9.1：ack 后 poll 空（摘要行 pending=0，信箱位点=seq2；#11 显式 seq 双
@@ -188,7 +188,7 @@ func TestAckFlow(t *testing.T) {
 	stdout, _ = runWantCode(t, "ack 后 poll", 0, func() int {
 		return runPoll(ctx, regIdentityArgs(), addr)
 	})
-	if want := fmt.Sprintf("# pending=0 mailbox_pos=%d dialog_pos=%d\n", seq2, seq2); stdout != want {
+	if want := fmt.Sprintf("# pending=0 mailbox_pos=%d dialog_pos=%d\n", seq2, seq2); stripIdentityEcho(stdout) != want {
 		t.Errorf("ack 后 poll = %q，期望 %q", stdout, want)
 	}
 
@@ -197,7 +197,7 @@ func TestAckFlow(t *testing.T) {
 	stdout, _ = runWantCode(t, "ack 省略 seq", 0, func() int {
 		return runAck(ctx, regIdentityArgs(), addr)
 	})
-	if want := fmt.Sprintf("OK position=%d\n", seq3); stdout != want {
+	if want := fmt.Sprintf("OK position=%d\n", seq3); stripIdentityEcho(stdout) != want {
 		t.Errorf("ack 省略 seq 输出 = %q，期望 %q", stdout, want)
 	}
 
@@ -252,7 +252,7 @@ func TestAckReceipt(t *testing.T) {
 	stdout, _ := runWantCode(t, "ack --receipt", 0, func() int {
 		return runAck(ctx, append(executor, "--receipt", fmt.Sprintf("%d", seq1)), addr)
 	})
-	if want := fmt.Sprintf("OK position=%d receipts=[%d]\n", seq1, seq1); stdout != want {
+	if want := fmt.Sprintf("OK position=%d receipts=[%d]\n", seq1, seq1); stripIdentityEcho(stdout) != want {
 		t.Errorf("ack --receipt 输出 = %q，期望 %q", stdout, want)
 	}
 	// 位点确已推进：executor-B poll 空（AC9.1）。
@@ -271,7 +271,7 @@ func TestAckReceipt(t *testing.T) {
 			"--seq", fmt.Sprintf("%d", seq2),
 			"--receipt", fmt.Sprintf("%d", seq2)), addr)
 	})
-	if want := fmt.Sprintf("OK position=%d receipts=[%d]\n", seq2, seq2); stdout != want {
+	if want := fmt.Sprintf("OK position=%d receipts=[%d]\n", seq2, seq2); stripIdentityEcho(stdout) != want {
 		t.Errorf("ack 并存输出 = %q，期望 %q", stdout, want)
 	}
 
@@ -542,7 +542,7 @@ func TestPollAckAdvance(t *testing.T) {
 	stdout, _ = runWantCode(t, "ack 后再 poll", 0, func() int {
 		return runPoll(ctx, regIdentityArgs(), addr)
 	})
-	if want := fmt.Sprintf("# pending=0 mailbox_pos=%d dialog_pos=%d\n", seq2, seq2); stdout != want {
+	if want := fmt.Sprintf("# pending=0 mailbox_pos=%d dialog_pos=%d\n", seq2, seq2); stripIdentityEcho(stdout) != want {
 		t.Errorf("poll --ack 后再 poll = %q，期望零重复且双位点=%d（AC1①）", stdout, seq2)
 	}
 
@@ -559,7 +559,7 @@ func TestPollAckAdvance(t *testing.T) {
 	stdout, _ = runWantCode(t, "bus 推进后再 poll", 0, func() int {
 		return runPoll(ctx, watcher, addr)
 	})
-	if want := fmt.Sprintf("# pending=0 mailbox_pos=%d dialog_pos=%d\n", seqBus, seqBus); stdout != want {
+	if want := fmt.Sprintf("# pending=0 mailbox_pos=%d dialog_pos=%d\n", seqBus, seqBus); stripIdentityEcho(stdout) != want {
 		t.Errorf("bus --ack 后再 poll = %q，期望零重复且双位点=%d", stdout, seqBus)
 	}
 }
@@ -777,7 +777,7 @@ func TestPollAckPostFailureInjected(t *testing.T) {
 	stdout, _ = runWantCode(t, "恢复后再 poll", 0, func() int {
 		return runPoll(ctx, regIdentityArgs(), ts.URL)
 	})
-	if want := fmt.Sprintf("# pending=0 mailbox_pos=%d dialog_pos=%d\n", seq2, seq2); stdout != want {
+	if want := fmt.Sprintf("# pending=0 mailbox_pos=%d dialog_pos=%d\n", seq2, seq2); stripIdentityEcho(stdout) != want {
 		t.Errorf("恢复后 poll = %q，期望零重复且双位点=%d", stdout, seq2)
 	}
 }
@@ -820,7 +820,7 @@ func TestPollCrossGridHintAC1(t *testing.T) {
 		return runPoll(ctx, wrongRole, addr)
 	})
 	// stdout 零消息体（仅摘要行——pending=0、双位点=登记预置 0）。
-	if want := "# pending=0 mailbox_pos=0 dialog_pos=0\n"; stdout != want {
+	if want := "# pending=0 mailbox_pos=0 dialog_pos=0\n"; stripIdentityEcho(stdout) != want {
 		t.Errorf("错格 poll stdout = %q，期望仅摘要行 %q（零消息体、提示不进 stdout）", stdout, want)
 	}
 	// stderr 逐字模板（AC1：带 executor_A 与条数 3）。

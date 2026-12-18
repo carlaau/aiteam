@@ -90,6 +90,12 @@ type Message struct {
 	// 墓碑（b5-T1 红线，勿动），永远轮不到本标记表达。无 json tag 属 store 内部
 	// 结构（同上 progress 装配面先例），wire 键名归 handler 专用 row 结构。
 	Recalled bool
+
+	// M-61 4/6 观测面三列（Phase B T4，boardHistorySelectColumns 尾 additive——
+	// QueryHistory 专用，poll 消费面零触碰）：
+	TargetSessionName string `json:"target_session_name,omitempty"` // chat/receipt 目标会话名（LEFT JOIN sessions，弱关联 0=空）
+	RelatedToMe       bool   `json:"related_to_me,omitempty"`       // 调用者身份算：target=我 or sender=我（callerID=0 恒 false）
+	Acked             bool   `json:"acked,omitempty"`               // seq≤调用者对应域位点（chat/receipt=dialog 消费键、direct/bus=mailbox 消费键；自发恒 false 不适用）
 }
 
 // MessageInput InsertMessage 入参：column_id 与 target 字段由调用方按 kind 归属
@@ -383,6 +389,9 @@ type HistoryFilter struct {
 	Kind        string // kind 过滤；空=不过滤；非法值=空结果非报错（SQL 等值匹配自然落空）
 	Level       string // level 过滤；空=不过滤；非法值=空结果非报错（同上）
 	SentBy      string // 发送方会话名过滤；空=不过滤；未命中=空结果；
+	// CallerSessionID 调用者会话 id（M-61 4/6 观测面，Phase B T4）：related_to_me/
+	// acked 判定源（handler 从身份四头解析；0=未带身份——两列恒零值）。
+	CallerSessionID int64
 	//   同名会话跨项目/栏目全命中（宽口径——sessions.name 仅 (project,column) 内
 	//   唯一，#13 未限定 sent_by 与 project 的联动窄化语义）
 	SinceSeq  int64  // 0=不过滤；>0 时 seq >= SinceSeq（含起点）
@@ -461,7 +470,7 @@ func (s *Store) QueryHistory(f HistoryFilter) ([]Message, error) {
 		args = append(args, f.SentBy)
 	}
 
-	q := `SELECT ` + boardHistorySelectColumns + boardHistoryJoinSQL
+	q := `SELECT ` + boardHistorySelectColumns(f.CallerSessionID) + boardHistoryJoinSQL
 	if len(conds) > 0 {
 		q += ` WHERE ` + strings.Join(conds, ` AND `)
 	}

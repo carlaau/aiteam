@@ -28,6 +28,7 @@
 aiteam watch --project <项目code> --column <栏目号> --session <总控会话名> --role controller
 派工（定向写入执行者专属信箱格）：aiteam send --project <项目code> --column <栏目号> --session <总控会话名> --role controller --to-role executor_A --level important --body "<开工令：做什么/验收口径>"
 身份声明被拒（role_not_registered）=你的格未预登记→找总控执行 aiteam role register 登记后再开工，勿自行换名（错名新格已被双端校验拦截，静默建格幽灵格已根治）
+窗名被拒（session_not_registered）=窗未预注册（v0.5.3 一格一人：窗=总控预注册白名单制，同 role 至多一窗名）→找总控执行 aiteam role register --session <你的窗名> --role <你的角色> 补绑后开工，勿自行换名（换名=拦截）
 哨兵与分级响应纪律见 .aiteam/onboarding.md「哨兵与值守纪律」节（AGENTS.md 的 aiteam 区块一句话引导至该文件）。
 ```
 
@@ -44,6 +45,7 @@ aiteam watch --project <项目code> --column <栏目号> --session <总控会话
 aiteam watch --project <项目code> --column <栏目号> --session <执行者A会话名> --role executor_A
 完成或受阻回报：aiteam send --project <项目code> --column <栏目号> --session <执行者A会话名> --role executor_A --to-role controller --level important --body "<回执：做了什么/需要什么>"
 身份声明被拒（role_not_registered）=你的格未预登记→找总控执行 aiteam role register 登记后再开工，勿自行换名（错名新格已被双端校验拦截，静默建格幽灵格已根治）
+窗名被拒（session_not_registered）=窗未预注册（v0.5.3 一格一人：窗=总控预注册白名单制，同 role 至多一窗名）→找总控执行 aiteam role register --session <你的窗名> --role <你的角色> 补绑后开工，勿自行换名（换名=拦截）
 哨兵与分级响应纪律见 .aiteam/onboarding.md「哨兵与值守纪律」节（AGENTS.md 的 aiteam 区块一句话引导至该文件）。
 ```
 
@@ -58,6 +60,7 @@ aiteam watch --project <项目code> --column <栏目号> --session <执行者A�
 aiteam watch --project <项目code> --column <栏目号> --session <执行者B会话名> --role executor_B
 完成或受阻回报：aiteam send --project <项目code> --column <栏目号> --session <执行者B会话名> --role executor_B --to-role controller --level important --body "<回执：做了什么/需要什么>"
 身份声明被拒（role_not_registered）=你的格未预登记→找总控执行 aiteam role register 登记后再开工，勿自行换名（错名新格已被双端校验拦截，静默建格幽灵格已根治）
+窗名被拒（session_not_registered）=窗未预注册（v0.5.3 一格一人：窗=总控预注册白名单制，同 role 至多一窗名）→找总控执行 aiteam role register --session <你的窗名> --role <你的角色> 补绑后开工，勿自行换名（换名=拦截）
 哨兵与分级响应纪律见 .aiteam/onboarding.md「哨兵与值守纪律」节（AGENTS.md 的 aiteam 区块一句话引导至该文件）。
 ```
 
@@ -72,6 +75,7 @@ aiteam watch --project <项目code> --column <栏目号> --session <执行者B�
 aiteam watch --project <项目code> --column <栏目号> --session <执行者C会话名> --role executor_C
 完成或受阻回报：aiteam send --project <项目code> --column <栏目号> --session <执行者C会话名> --role executor_C --to-role controller --level important --body "<回执：做了什么/需要什么>"
 身份声明被拒（role_not_registered）=你的格未预登记→找总控执行 aiteam role register 登记后再开工，勿自行换名（错名新格已被双端校验拦截，静默建格幽灵格已根治）
+窗名被拒（session_not_registered）=窗未预注册（v0.5.3 一格一人：窗=总控预注册白名单制，同 role 至多一窗名）→找总控执行 aiteam role register --session <你的窗名> --role <你的角色> 补绑后开工，勿自行换名（换名=拦截）
 哨兵与分级响应纪律见 .aiteam/onboarding.md「哨兵与值守纪律」节（AGENTS.md 的 aiteam 区块一句话引导至该文件）。
 ```
 
@@ -158,6 +162,6 @@ aiteam watch --project <项目code> --column <栏目号> --session <执行者C�
 
 <!-- 区间外扩展节（v0.5.2 Phase 2 起，重跑 init 不清）：宿主把 aiteam 四命令挂为原生 MCP 工具；挂载配置样例详见 aiteam 官方仓 README「aiteam MCP server」节。未挂载 MCP 的项目本节不适用——照五命令 CLI 形态履职。 -->
 
-宿主已挂载 aiteam MCP server 时：`aiteam_send`/`aiteam_poll`/`aiteam_ack`/`aiteam_status` 四工具与同名 CLI 命令等价（身份四参=挂载参数即默认身份，显式传覆盖）；`watch` 哨兵无工具形态，值守纪律仍走 CLI。协议面速记：`-32602`=参数缺漏（补参重调）；工具结果 `isError:true`=serve 拒绝/不可达（文案与 CLI 同源）。配置法：zcode=`mcp.servers`、claude code/cursor=`mcpServers`，`command` 用 aiteam 绝对路径惯例。装 aiteam 插件（zcode 插件市场，本仓 `plugins/` 本地市场件）形态=四工具+桌面看板面板两合一步到位——面板数据走 app-only 三工具（`aiteam_panel_*`，模型不可见勿寻调），hooks 不随插件装（值守仍走 CLI/手配通道）。
+宿主已挂载 aiteam MCP server 时：`aiteam_send`/`aiteam_poll`/`aiteam_ack`/`aiteam_status` 四工具与同名 CLI 命令等价。**身份形态（v0.5.3 M-60 身份绑定机制起）**：身份四参降格为「一次性声明+服务端绑定」——首次调用显式传四参（成功一次即服务端自动绑定该窗），此后该窗全通道自动加载**零传参零记忆**（serve 按窗凭据〔宿主会话 id〕解析绑定表回填身份；窗关重开=新窗 id→重声明一次即重绑，贴窗文本本就含四参=零新增动作）。解析链恒序=显式传 > 窗凭据绑定 > 硬错；**每次工具结果尾行 `identity=<项目>/<栏目>/<会话>/<角色> (bound|declared)` 回显本次所用身份**（机械闸——回显不对即显式传纠正一次=重绑自愈）；`404 binding_not_found`=该窗未绑定（显式传一次即绑）。CLI 面（Bash 跑五命令）同机制：窗内裸跑 `aiteam send/poll/ack/status/watch` 零四参自动加载（env `ZCODE_SESSION_ID` 窗凭据）；无窗凭据环境（keeper/裸终端）显式传恒可用。`watch` 哨兵无工具形态，值守纪律仍走 CLI。协议面速记：`-32602`=参数缺漏（补参重调）；工具结果 `isError:true`=serve 拒绝/不可达（文案与 CLI 同源）。配置法：zcode=`mcp.servers`、claude code/cursor=`mcpServers`，`command` 用 aiteam 绝对路径惯例；单份默认身份挂载参数属退役面（自动加载已取代，详见运维册「身份绑定」节）。装 aiteam 插件（zcode 插件市场，本仓 `plugins/` 本地市场件）形态=四工具+桌面看板面板+hooks 三合一步到位——面板数据走 app-only 三工具（`aiteam_panel_*`，模型不可见勿寻调；身份同绑定解析链自动加载）；**hooks 随插件自带**（Stop 心跳上报+PostToolUse 动作观测经 wrapper 调 `aiteam hook`——身份=绑定表自动解析+显式传回落〔v0.5.3 M-60 Phase B〕；宿主装载插件后 hook 生效需重启会话——配置启动时快照；未装插件的值守仍走 CLI/手配通道）。
 
 <!-- 本文件由 aiteam init 播种：重跑 init 不覆盖（已存在即整文件跳过，区间外自行扩展的内容不会清除，但也不会随版本更新）；升级=手动删除本文件后重跑 init 重新播种。 -->

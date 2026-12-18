@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 
 	"aiteam/internal/client"
 	"aiteam/internal/store"
+	"aiteam/internal/types"
 )
 
 // 本文件为四工具面（v0.5.2 Phase 2 T2，协议无关业务层）：aiteam_send/poll/
@@ -212,6 +214,136 @@ func (d *ToolDeps) mergeIdentity(args map[string]any) client.Identity {
 	return id
 }
 
+// IdentityComplete 判身份四参齐全（导出面——cli 装配分支消费：齐备才装配
+// ChangePoller 推送面；面板降级判定在 BuildPanelTools 内同源）。
+func IdentityComplete(id client.Identity) bool { return identityComplete(id) }
+
+// identityComplete 判身份四参齐全（TrimSpace 清洗口径与 validateIdentity 同源）。
+func identityComplete(id client.Identity) bool {
+	return strings.TrimSpace(id.Project) != "" && strings.TrimSpace(id.Column) != "" &&
+		strings.TrimSpace(id.Session) != "" && strings.TrimSpace(id.Role) != ""
+}
+
+// resolveCallIdentity 四态身份解析链（M-60 Phase A，task-m60-bindings T3——A 案）：
+//
+//	态1 显式 arguments：身份四参全显式→ident=args 四参+凭据头=meta.SessionID
+//	  （serve 声明绑定生效面——成功一次即自动绑定）；meta 缺省=纯显式（现状形态）。
+//	态2 _meta 绑定解析：零显式+_meta.session_id 在→**两跳解析**（见 resolveBound
+//	  Identity）：hop1 凭据头-only 读端点（零身份头）→serve 绑定表解析→2xx 回显
+//	  双头取绑定身份；未命中 404 binding_not_found 透传（不回落默认——「换了个
+//	  默认」禁，审查 P2-4）；hop2 以解析身份纯显式发业务请求（零凭据头=零绑定
+//	  写入零竞态——serve 端 poll/ack query 必填 column/role 与 send target 缺省
+//	  皆身份的函数，凭据头-only 单跳到业务端点会 400，两跳是零 handler 改动的
+//	  唯一合规形态）；子代理 id/字面量照发 hop1（serve 拒落表仅请求级解析，
+//	  教学句 T2 形态分叉）。
+//	态3 启动默认回落：零显式+无 _meta（或部分显式+默认补齐=逐参合并现状兼容）
+//	  →ident=默认/合并+零凭据头（回落请求不携带凭据头、不触发绑定写入——防
+//	  单份默认身份污染绑定表，P1-1 内解）。
+//	态4 硬错：身份不齐全（零显式+无 _meta+无默认 / 部分显式+无默认）→
+//	  invalidParamsError（-32602，本地零网络）。
+//
+// 返回 (ident, hostID, source, ok, err)：hostID=业务请求凭据头值（态1=meta.SessionID
+// 声明绑定生效面；态2/3 恒空——hop2 纯显式/回落态零绑定写入）；source∈
+// {"declared","bound"}（T6 回显来源）；ok=false=态4 本地教学句或态2 hop1 失败
+// （serve 404 透传，调用方 serveErrorResult）。
+func (d *ToolDeps) resolveCallIdentity(ctx context.Context, args map[string]any) (client.Identity, string, string, bool, error) {
+	meta := callMetaFromCtx(ctx)
+	proj, hasProj := argString(args, "project")
+	col, hasCol := argString(args, "column")
+	sess, hasSess := argString(args, "session")
+	role, hasRole := argString(args, "role")
+	explicit := hasProj && hasCol && hasSess && hasRole // 四参全显式=显式态
+	count := 0
+	for _, ok := range []bool{hasProj, hasCol, hasSess, hasRole} {
+		if ok {
+			count++
+		}
+	}
+
+	if explicit {
+		// 态1：全显式——凭据头随 meta（缺省=空=纯显式现状形态），serve 声明态
+		// 成功后绑定。source=declared（serve 回显头一致）。
+		return client.Identity{Project: proj, Column: col, Session: sess, Role: role},
+			meta.SessionID, "declared", true, nil
+	}
+	if count == 0 {
+		if meta.SessionID != "" {
+			// 态2：零显式+_meta→两跳绑定解析（身份判定权全归 serve 绑定表）。
+			ident, err := d.resolveBoundIdentity(ctx, meta.SessionID)
+			if err != nil {
+				return client.Identity{}, "", "", false, err
+			}
+			return ident, "", "bound", true, nil
+		}
+		if identityComplete(d.Identity) {
+			// 态3：零显式+无 _meta→启动默认回落（零凭据头，不触发绑定写入）。
+			return d.Identity, "", "declared", true, nil
+		}
+		return client.Identity{}, "", "", false, invalidParams(
+			"aiteam 四工具缺身份：无显式 project/column/session/role 参数、无 _meta 窗凭据、无 server 启动默认身份（aiteam mcp 未带身份四参启动）——首次调用请显式传身份四参（成功一次即自动绑定，此后全通道自动加载）")
+	}
+	// 部分显式（1~3 参）：
+	if identityComplete(d.Identity) {
+		// 态3 变体：逐参合并（现状行为零破坏）+零凭据头（合并身份掺默认——绑定
+		// 写入防污染同口径）。
+		return d.mergeIdentity(args), "", "declared", true, nil
+	}
+	return client.Identity{}, "", "", false, invalidParams(
+		"aiteam 四工具身份参数部分缺失（显式 %d/4 参，无 server 启动默认身份可补齐）——请显式传全量身份四参 project/column/session/role，或以完整四参启动 aiteam mcp", count)
+}
+
+// resolveBoundIdentity 态2 两跳解析 hop1（task-m60-bindings T3）：GET /projects
+// （非豁免读端点，恒 2xx 零副作用）+凭据头 only（零身份头）→serve identityBinding
+// 绑定解析态→命中 2xx 回显双头取身份四元组；未命中 404 binding_not_found（含
+// 子代理 id/字面量形态分叉教学句）原样透传。hop2（业务请求）由调用方以返回身份
+// 纯显式发（零凭据头）。
+func (d *ToolDeps) resolveBoundIdentity(ctx context.Context, hostID string) (client.Identity, error) {
+	c := *d.Client // 浅拷贝（HTTP 底层共享，withIdentity 同款）
+	c.Identity = client.Identity{}
+	c.HostSession = hostID
+	var raw json.RawMessage
+	hdr, err := c.DoWithHeaders(ctx, http.MethodGet, "/api/v1/projects", nil, &raw)
+	if err != nil {
+		return client.Identity{}, err // 404 binding_not_found/不可达——透传
+	}
+	if hdr == nil {
+		return client.Identity{}, fmt.Errorf("绑定解析回显缺失（serve 未回显身份头）——请显式传身份四参")
+	}
+	identStr := hdr.Get(types.HeaderAiteamIdentity)
+	parts := strings.Split(identStr, "/")
+	if len(parts) != 4 || strings.TrimSpace(identStr) == "" {
+		return client.Identity{}, fmt.Errorf("绑定解析回显形态异常（%q ≠ <项目>/<栏目>/<会话>/<角色>）——请显式传身份四参", identStr)
+	}
+	return client.Identity{
+		Project: parts[0], Column: parts[1], Session: parts[2], Role: parts[3],
+	}, nil
+}
+
+// callClient 以解析产物派发请求客户端（态1：凭据头随 hostID 声明绑定；态2/3：
+// hostID 恒空——hop2 纯显式/回落态零绑定写入）。
+func (d *ToolDeps) callClient(ident client.Identity, hostID string) *client.Client {
+	c := d.withIdentity(ident)
+	c.HostSession = hostID
+	return c
+}
+
+// identityEchoLine 回显尾行（M-60 Phase A T6 回显机械闸）：四工具 2xx 结果统一
+// 追加 identity=<p>/<c>/<s>/<r> (bound|declared)——AI 每次可见「本次以谁身份执行」
+// （回显不对即显式传纠正=重绑自愈）。来源判定：source=resolveCallIdentity 权威
+// 产物（态1/3=declared；态2=bound——hop2 纯显式形态 serve 回显头恒 declared，
+// 若取 hdr 会错标，故本地 source 优先）；hdr 回显双头仅在 source==declared 且
+// serve 权威标注存在时采用（态1 声明态=serve 回显一致；态3 回落态无凭据头无
+// 回显头=本地 declared 兜底）。
+func identityEchoLine(hdr http.Header, ident client.Identity, source string) string {
+	if source == "declared" && hdr != nil {
+		if v := hdr.Get(types.HeaderAiteamIdentity); v != "" {
+			return fmt.Sprintf("\nidentity=%s (%s)", v, hdr.Get(types.HeaderAiteamIdentitySource))
+		}
+	}
+	return fmt.Sprintf("\nidentity=%s/%s/%s/%s (%s)",
+		ident.Project, ident.Column, ident.Session, ident.Role, source)
+}
+
 // withIdentity 以合并身份派生请求客户端：浅拷贝 Client 结构只换 Identity 四头
 // （HTTP 底层 *http.Client 指针共享，并发安全；不改动 ToolDeps.Client 本体，
 // 保持依赖结构只读——身份默认值机制不产生跨调用状态残留）。
@@ -267,13 +399,28 @@ func serveErrorResult(err error) (string, bool, error) {
 	return err.Error(), true, nil
 }
 
+// resolveFail 身份解析失败统一出口（task-m60-bindings T3）：invalidParamsError=
+// 协议级 -32602（态4 本地校验，零网络）；其余（态2 hop1 的 serve 404 binding_
+// not_found/不可达等业务拒绝）=isError:true 结果透传（serveErrorResult 语义
+// ——serve 的业务拒绝不是 MCP 协议错误）。
+func resolveFail(err error) (string, bool, error) {
+	var ip *invalidParamsError
+	if errors.As(err, &ip) {
+		return "", false, err
+	}
+	return serveErrorResult(err)
+}
+
 // handleSend direct 定向发送（等价 cli send --to-role，§2.2 #9）：to_role 必填、
 // body 非空且 ≤256KB、level 白名单（全部本地校验前置，零网络）；target.direct
 // 的 column 缺省=发送方栏目同栏（M-43① 口径）。MCP 工具面不写本地镜像（等价
 // --no-mirror——镜像双写属 CLI 本地文件职责，协议工具面不落调用方 CWD）；响应
 // 缺权威 seq 防御与 cli/send.go 退 5 同哲学（消息可能已入库，如实标注）。
 func (d *ToolDeps) handleSend(ctx context.Context, args map[string]any) (string, bool, error) {
-	ident := d.mergeIdentity(args)
+	ident, hostID, source, ok, err := d.resolveCallIdentity(ctx, args)
+	if !ok {
+		return resolveFail(err)
+	}
 	toRole, ok := argString(args, "to_role")
 	if !ok {
 		return "", false, invalidParams("aiteam_send 缺必填参数 to_role（direct 定向目标角色）")
@@ -297,6 +444,11 @@ func (d *ToolDeps) handleSend(ctx context.Context, args map[string]any) (string,
 	if v, ok := argString(args, "to_column"); ok {
 		col = v
 	}
+	if col == "" {
+		// 绑定解析态（source=bound，ident 来自 serve 回显）下发送方栏目恒有值；
+		// 此分支=身份面残缺的防御教学句（对齐 CLI 本地校验缺漏不发请求哲学）。
+		return "", false, invalidParams("aiteam_send 缺目标栏目：发送方身份无栏目可用（绑定解析态异常）——请显式传 to_column")
+	}
 	payload := map[string]any{
 		"target": map[string]any{
 			"kind":   store.MessageKindDirect,
@@ -307,7 +459,8 @@ func (d *ToolDeps) handleSend(ctx context.Context, args map[string]any) (string,
 		"body":  body,
 	}
 	var resp sendMessageData
-	if err := d.withIdentity(ident).Do(ctx, http.MethodPost, "/api/v1/messages", payload, &resp); err != nil {
+	hdr, err := d.callClient(ident, hostID).DoWithHeaders(ctx, http.MethodPost, "/api/v1/messages", payload, &resp)
+	if err != nil {
 		return serveErrorResult(err)
 	}
 	// 服务端 201 但 data 残缺的防御（cli/send.go 同款）：seq 是结果行权威字段，
@@ -315,7 +468,8 @@ func (d *ToolDeps) handleSend(ctx context.Context, args map[string]any) (string,
 	if resp.Seq <= 0 {
 		return "服务端响应缺权威字段（seq），消息可能已入库但无 seq 可循", true, nil
 	}
-	return fmt.Sprintf("send OK seq=%d 落格=%s/%s/%s", resp.Seq, ident.Project, col, toRole), false, nil
+	return fmt.Sprintf("send OK seq=%d 落格=%s/%s/%s%s",
+		resp.Seq, ident.Project, col, toRole, identityEchoLine(hdr, ident, source)), false, nil
 }
 
 // handlePoll 信箱+对话拉取（等价 cli poll --json，§2.2 #10）：GET 幂等零位点
@@ -323,7 +477,10 @@ func (d *ToolDeps) handleSend(ctx context.Context, args map[string]any) (string,
 // 本地拒）。响应 data 原样透传（json.RawMessage 保字节同构——与 CLI --json 输出
 // 同构，零镜像 DTO 复刻）。
 func (d *ToolDeps) handlePoll(ctx context.Context, args map[string]any) (string, bool, error) {
-	ident := d.mergeIdentity(args)
+	ident, hostID, source, ok, err := d.resolveCallIdentity(ctx, args)
+	if !ok {
+		return resolveFail(err)
+	}
 	limit := int64(defaultPollLimit)
 	if raw, present := args["limit"]; present && raw != nil {
 		v, err := argInt64(args, "limit")
@@ -338,17 +495,21 @@ func (d *ToolDeps) handlePoll(ctx context.Context, args map[string]any) (string,
 	q.Set("session", ident.Session)
 	q.Set("limit", strconv.FormatInt(limit, 10))
 	var raw json.RawMessage
-	if err := d.withIdentity(ident).Do(ctx, http.MethodGet, "/api/v1/mailbox?"+q.Encode(), nil, &raw); err != nil {
+	hdr, err := d.callClient(ident, hostID).DoWithHeaders(ctx, http.MethodGet, "/api/v1/mailbox?"+q.Encode(), nil, &raw)
+	if err != nil {
 		return serveErrorResult(err)
 	}
-	return string(raw), false, nil
+	return string(raw) + identityEchoLine(hdr, ident, source), false, nil
 }
 
 // handleAck 位点推进（等价 cli ack --seq，§2.2 #11）：seq 必填正整数（MCP 面
 // 不提供 CLI 的「省略=推进到各自最大可见」语义——调用方先 poll 取最大 seq），
 // column/role/session/seq 全走 query（服务端 resolveMailboxDomain 同口径）。
 func (d *ToolDeps) handleAck(ctx context.Context, args map[string]any) (string, bool, error) {
-	ident := d.mergeIdentity(args)
+	ident, hostID, source, ok, err := d.resolveCallIdentity(ctx, args)
+	if !ok {
+		return resolveFail(err)
+	}
 	seq, err := argInt64(args, "seq")
 	if err != nil || seq <= 0 {
 		return "", false, invalidParams("aiteam_ack 缺必填参数 seq（正整数；可先 aiteam_poll 取 messages 最大 seq）")
@@ -359,25 +520,31 @@ func (d *ToolDeps) handleAck(ctx context.Context, args map[string]any) (string, 
 	q.Set("session", ident.Session)
 	q.Set("seq", strconv.FormatInt(seq, 10))
 	var pos ackData
-	if err := d.withIdentity(ident).Do(ctx, http.MethodPost, "/api/v1/acks?"+q.Encode(), nil, &pos); err != nil {
+	hdr, err := d.callClient(ident, hostID).DoWithHeaders(ctx, http.MethodPost, "/api/v1/acks?"+q.Encode(), nil, &pos)
+	if err != nil {
 		return serveErrorResult(err)
 	}
-	// 输出与 cli/ack.go 成功行同源形态（position 语境=信箱位点，§4.2 样例）。
-	return fmt.Sprintf("OK position=%d", pos.MailboxPosition), false, nil
+	// 输出与 cli/ack.go 成功行同源形态（position 语境=信箱位点，§4.2 样例）+T6
+	// 回显尾行（identity=<p>/<c>/<s>/<r> (bound|declared)）。
+	return fmt.Sprintf("OK position=%d%s", pos.MailboxPosition, identityEchoLine(hdr, ident, source)), false, nil
 }
 
 // handleStatus 单栏目板上态（等价 cli status --json，§2.2 #17）：mode=column，
 // 定位域=身份合并后的 project/column（一参两用同 CLI），身份四头经 client 注入
 // （心跳中间件隐式注册+刷心跳）。响应 data 原样透传（含哨兵/位点/pending 全键）。
 func (d *ToolDeps) handleStatus(ctx context.Context, args map[string]any) (string, bool, error) {
-	ident := d.mergeIdentity(args)
+	ident, hostID, source, ok, err := d.resolveCallIdentity(ctx, args)
+	if !ok {
+		return resolveFail(err)
+	}
 	q := url.Values{}
 	q.Set("mode", "column")
 	q.Set("project", ident.Project)
 	q.Set("column", ident.Column)
 	var raw json.RawMessage
-	if err := d.withIdentity(ident).Do(ctx, http.MethodGet, "/api/v1/status?"+q.Encode(), nil, &raw); err != nil {
+	hdr, err := d.callClient(ident, hostID).DoWithHeaders(ctx, http.MethodGet, "/api/v1/status?"+q.Encode(), nil, &raw)
+	if err != nil {
 		return serveErrorResult(err)
 	}
-	return string(raw), false, nil
+	return string(raw) + identityEchoLine(hdr, ident, source), false, nil
 }

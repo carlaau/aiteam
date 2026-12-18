@@ -49,7 +49,8 @@ func TestMain(m *testing.M) {
 // 第 12 表 recalled_messages 系 v0.4-b5 撤回墓碑（M-36，迁移 v4 增补）——
 // 表数锚随迁移追加被迫刷新（b5-T1 报备），精确计数断言强度不变；
 // 第 13 表 keeper_runs 系 v0.5-b1 keeper 回合登记表（M-44，迁移 v5 增补）；
-// 第 14 表 role_registry 系 v0.5.2-M55 会话格预登记表（迁移 v6 增补）。
+// 第 14 表 role_registry 系 v0.5.2-M55 会话格预登记表（迁移 v6 增补）；
+// 第 15 表 session_bindings 系 v0.5.3-M60 宿主会话绑定表（迁移 v7 增补）。
 var wantServeTables = []string{
 	"projects", "columns", "sessions", "sentinels", "messages",
 	"message_receipts", "ack_positions", "resources", "stage_windows", "audit_log",
@@ -57,6 +58,7 @@ var wantServeTables = []string{
 	"recalled_messages",
 	"keeper_runs",
 	"role_registry",
+	"session_bindings",
 }
 
 // chdirForTest 切换进程工作目录至 dir，测试结束自动还原。

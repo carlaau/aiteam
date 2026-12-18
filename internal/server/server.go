@@ -205,15 +205,21 @@ func NewServer(st *store.Store, cfg *config.ServerConfig, version string) http.H
 	}
 	s.mux.Handle("/", staticHandler(webSub))
 
-	// 中间件链，外→内执行顺序（§10 server.go 组装固化）：bodyLimit → tokenAuth → 会话心跳 → mux。
+	// 中间件链，外→内执行顺序（§10 server.go 组装固化）：bodyLimit → tokenAuth →
+	// identityBinding → 会话心跳 → mux。
 	//   B6-1 token 鉴权（B0 预留转正，rebase B1 时按预定顺序落位）：cfg.Auth.TokenEnabled
 	//            时校验 Bearer 头 / ?token=（AC14.6/AC17），豁免 ping/version/页面资产；
 	//            须在心跳外层（未过鉴权不刷心跳）。
+	//   M-60 身份解析（task-m60-bindings T2）：请求带窗凭据头时介入——显式四参声明
+	//            态透传+成功后绑定；显式不全解析绑定回填四头再进心跳链（未命中
+	//            404 binding_not_found）；无凭据头完全透传现状零扰。须在心跳外层
+	//            （回填身份=心跳链的输入）。
 	//   B1-4 会话心跳（§7.1）：按身份四头校验存在性+upsert 会话+刷 last_seen_at+
 	//            事件审计，中间件内按 path 精确排除 /api/v1/ping、/api/v1/version
 	//            （健康检查无会话语义）。
 	var h http.Handler = s.mux
 	h = s.sessionHeartbeat(h)
+	h = s.identityBinding(h)
 	h = tokenAuth(&cfg.Auth)(h)
 	h = bodyLimit(maxBodyBytes)(h)
 	return h

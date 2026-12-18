@@ -67,6 +67,16 @@ func startProgressTestServer(t *testing.T) (addr string, cap *lastCapture) {
 		store.AuditEntry{Action: store.AuditColumnRegister, Detail: "{}"}); err != nil {
 		t.Fatalf("seed 引导栏目失败: %v", err)
 	}
+	// M-58 双闸适配：controller 格+窗名白名单广谱（helper 在 register_test.go）。
+	var progProjID, progColID int64
+	if err := st.DB.QueryRow(`SELECT id FROM projects WHERE code = ?`, regAuthProject).Scan(&progProjID); err != nil {
+		t.Fatalf("查询引导项目 id 失败: %v", err)
+	}
+	if err := st.DB.QueryRow(`SELECT id FROM columns WHERE project_id = ? AND code = ?`,
+		progProjID, regAuthColumn).Scan(&progColID); err != nil {
+		t.Fatalf("查询引导栏目 id 失败: %v", err)
+	}
+	registerDefaultWindows(t, st, progProjID, progColID)
 	return ts.URL, cap
 }
 

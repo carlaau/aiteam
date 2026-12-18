@@ -57,8 +57,17 @@ func appOnlyMeta() map[string]any {
 }
 
 // BuildPanelTools 三面板工具装配（cli 装配接在 BuildTools 之后——tools/list=
-// 四模型工具+三 app-only 工具全量，宿主过滤面在宿主侧）。
+// 四模型工具+三 app-only 工具全量，宿主过滤面在宿主侧）。M-60 Phase B T2
+// （task-m60-phaseb）：Phase A 降级教学句包装撤除——面板三工具自解析链接管
+// （宿主 call_tool 恒下发 _meta〔P0-1 实锤，app-only 同通道〕）：board 走
+// handleStatus 四态解析链、mailbox 走 resolveCallIdentity、events 本地直读零
+// 身份——裸形态（manifest 四参退役后）面板数据链不断（绑定解析可用面）。
 func BuildPanelTools(deps *ToolDeps) []Tool {
+	return panelToolDefs(deps)
+}
+
+// panelToolDefs 三面板工具定义本体（装配原貌）。
+func panelToolDefs(deps *ToolDeps) []Tool {
 	return []Tool{
 		{
 			Name: panelToolBoard,
@@ -160,13 +169,19 @@ func (d *ToolDeps) handlePanelMailbox(ctx context.Context, args map[string]any) 
 	if err := rejectIdentityOverride(panelToolMailbox, args); err != nil {
 		return "", false, err
 	}
+	// M-60 Phase B T2：自解析链（启动身份齐=现状；裸形态=_meta 绑定解析两跳；
+	// 双缺=态4 -32602 教学句）——恒启动身份锁面改解析链（manifest 退役前置）。
+	ident, _, _, ok, err := d.resolveCallIdentity(ctx, map[string]any{})
+	if !ok {
+		return resolveFail(err)
+	}
 	q := url.Values{}
-	q.Set("column", d.Identity.Column)
-	q.Set("role", d.Identity.Role)
-	q.Set("session", d.Identity.Session)
+	q.Set("column", ident.Column)
+	q.Set("role", ident.Role)
+	q.Set("session", ident.Session)
 	q.Set("limit", strconv.FormatInt(int64(defaultPollLimit), 10))
 	var raw json.RawMessage
-	if err := d.withIdentity(d.Identity).Do(ctx, http.MethodGet, "/api/v1/mailbox?"+q.Encode(), nil, &raw); err != nil {
+	if err := d.callClient(ident, "").Do(ctx, http.MethodGet, "/api/v1/mailbox?"+q.Encode(), nil, &raw); err != nil {
 		return serveErrorResult(err)
 	}
 	var parsed struct {

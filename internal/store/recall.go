@@ -143,26 +143,48 @@ func (s *Store) RecallMessageWithAudit(seq int64, recalledBySession int64, reaso
 // 同源同表达式（r.message_seq IS NOT NULL），零两口径漂移面。recalled_messages.
 // message_seq 是 INTEGER PRIMARY KEY（rowid 别名），LEFT JOIN 等值探走行键零
 // 额外索引需求，且一 seq 一墓碑不放大行数（LIMIT/ORDER BY 语义不受扰）。
-const boardHistorySelectColumns = `m.seq, m.project_id, m.column_id, m.kind, m.target_role,
+// boardHistorySelectColumns 尾三列为 M-61 4/6 观测面（Phase B T4，任务书 additive
+// 口径）：target_session_name（「发给谁」可读化）/related_to_me（调用者身份算）/
+// acked（调用者对应域位点——chat/receipt=dialog 消费键 chat:session:<id>、direct/
+// bus=mailbox 消费键 role〔caller 会话行反查〕；自发 sender=caller 恒 0 不适用防
+// 误导）。callerID 为 int64 服务端解析产物（sessions 主键），以数值常量内联
+// （fmt.Sprintf %d——无注入面，仓内「内置常量无注入面」先例同源）；0=未带身份
+// →related/acked 恒 0。
+func boardHistorySelectColumns(callerID int64) string {
+	caller := fmt.Sprintf("%d", callerID)
+	return `m.seq, m.project_id, m.column_id, m.kind, m.target_role,
        m.target_session_id, m.sender_session_id, m.sender_label, m.level,
        CASE WHEN r.message_seq IS NOT NULL THEN '' ELSE m.body END AS body,
-       m.created_at, (r.message_seq IS NOT NULL) AS recalled`
+       m.created_at, (r.message_seq IS NOT NULL) AS recalled,
+       COALESCE(ts.name, '') AS target_session_name,
+       CASE WHEN ` + caller + ` > 0 AND (m.target_session_id = ` + caller + ` OR m.sender_session_id = ` + caller + `) THEN 1 ELSE 0 END AS related_to_me,
+       CASE WHEN ` + caller + ` = 0 OR m.sender_session_id = ` + caller + ` THEN 0
+            WHEN m.kind IN ('chat','receipt') THEN
+              m.seq <= COALESCE((SELECT a.position FROM ack_positions a
+                                 WHERE a.column_id = m.column_id AND a.consumer = 'chat:session:' || CAST(` + caller + ` AS TEXT)), 0)
+            ELSE
+              m.seq <= COALESCE((SELECT a.position FROM ack_positions a
+                                 WHERE a.column_id = m.column_id AND a.consumer = (SELECT s2.role FROM sessions s2 WHERE s2.id = ` + caller + `)), 0)
+       END AS acked`
+}
 
 // boardHistoryJoinSQL 看板历史读面 FROM 段（boardHistorySelectColumns 的 r 别名
 // 唯一来源，勿在调用方散写 JOIN——列表达式与 JOIN 形态单源绑定）。LEFT JOIN
 // 不丢未撤行（INNER JOIN 会把全量未撤消息蒸发光，观测面不可接受）。
 const boardHistoryJoinSQL = ` FROM messages m
-       LEFT JOIN recalled_messages r ON r.message_seq = m.seq`
+       LEFT JOIN recalled_messages r ON r.message_seq = m.seq
+       LEFT JOIN sessions ts ON ts.id = m.target_session_id`
 
-// scanBoardMessage 从一行解出 Message+墓碑标记（boardHistorySelectColumns 列序
-// 12 列）：scanMessage 的 11 列扫描器位序不兼容（多尾列），独立扫描器机械可审
-// （新列按需加位，同 scanMessage 惯例）。SQLite 布尔表达式回 0/1，database/sql
-// 经 driver.Bool 默认转换扫入 bool。
+// scanBoardMessage 从一行解出 Message+墓碑标记+观测面三列（boardHistorySelect-
+// Columns 列序 15 列——Phase B T4 尾 additive 三位）：scanMessage 的 11 列扫描器
+// 位序不兼容（多尾列），独立扫描器机械可审（新列按需加位，同 scanMessage 惯例）。
+// SQLite 布尔表达式回 0/1，database/sql 经 driver.Bool 默认转换扫入 bool。
 func scanBoardMessage(scan func(dest ...any) error) (Message, error) {
 	var m Message
 	err := scan(&m.Seq, &m.ProjectID, &m.ColumnID, &m.Kind, &m.TargetRole,
 		&m.TargetSessionID, &m.SenderSessionID, &m.SenderLabel,
-		&m.Level, &m.Body, &m.CreatedAt, &m.Recalled)
+		&m.Level, &m.Body, &m.CreatedAt, &m.Recalled,
+		&m.TargetSessionName, &m.RelatedToMe, &m.Acked)
 	if err != nil {
 		return Message{}, err
 	}

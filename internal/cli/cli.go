@@ -144,6 +144,19 @@ func validateIdentity(id identityFlags) (client.Identity, error) {
 	return client.Identity{Project: proj, Column: col, Session: sess, Role: role}, nil
 }
 
+// cleanIdentity 身份四参清洗不校验（M-60 Phase A，task-m60-bindings T3——aiteam
+// mcp 四参改可选专用）：TrimSpace 归一化产物可残缺（残缺=无启动默认身份形态，
+// 四工具走 _meta 绑定解析/显式传，面板与推送降级）。仅 mcp 命令消费；其余命令
+// 恒 validateIdentity 全量必填（缺参退 2 惯例不变）。
+func cleanIdentity(id identityFlags) client.Identity {
+	return client.Identity{
+		Project: strings.TrimSpace(id.project),
+		Column:  strings.TrimSpace(id.column),
+		Session: strings.TrimSpace(id.session),
+		Role:    strings.TrimSpace(id.role),
+	}
+}
+
 // buildClient 解析服务地址/token 并构造客户端（ident=validateIdentity 归一化产物；
 // serverOverride 非空时覆盖 --server，供测试注入 httptest 地址）。地址链损坏
 // （cli.json 非法）属本地配置/用法错误，包 ErrUsage 退 2（§4.7：非网络不可达、

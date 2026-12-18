@@ -175,11 +175,11 @@ func TestBackupConsistency(t *testing.T) {
 	}
 
 	// 成功输出格式（§D6 行为规格）：OK backup=<path> tables=<用户表数>——
-	// 字面 14=迁移增补（v4 recalled_messages/v5 keeper_runs/v6 role_registry）后的
-	// 用户表总数（锚随迁移刷新，b5-T1/v0.5-b1 T2/M-55 报备；输出本体=运行时实数
-	// 非硬编码）。
-	if !strings.HasPrefix(out, "OK backup=") || !strings.Contains(out, "tables=14") {
-		t.Errorf("stdout = %q，期望前缀 OK backup= 且含 tables=14", out)
+	// 字面 15=迁移增补（v4 recalled_messages/v5 keeper_runs/v6 role_registry/
+	// v7 session_bindings）后的用户表总数（锚随迁移刷新，b5-T1/v0.5-b1 T2/M-55/
+	// M-60 报备；输出本体=运行时实数非硬编码）。
+	if !strings.HasPrefix(out, "OK backup=") || !strings.Contains(out, "tables=15") {
+		t.Errorf("stdout = %q，期望前缀 OK backup= 且含 tables=15", out)
 	}
 
 	// 产物独立可开：全表齐（表名单 wantServeTables 与 schema.sql 同源）
@@ -500,8 +500,8 @@ func TestBackupCWDProbe(t *testing.T) {
 		if !strings.Contains(out, "source=custom.db") {
 			t.Errorf("stdout = %q，期望含 source=custom.db（探测命中自定义 db.path 须明示实际源库）", out)
 		}
-		if !strings.HasPrefix(out, "OK backup=") || !strings.Contains(out, "tables=14") {
-			t.Errorf("stdout = %q，期望前缀 OK backup= 且含 tables=14（既有输出契约不被破坏）", out)
+		if !strings.HasPrefix(out, "OK backup=") || !strings.Contains(out, "tables=15") {
+			t.Errorf("stdout = %q，期望前缀 OK backup= 且含 tables=15（既有输出契约不被破坏）", out)
 		}
 	})
 

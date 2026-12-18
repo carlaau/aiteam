@@ -224,13 +224,23 @@ func (s *Server) sessionHeartbeat(next http.Handler) http.Handler {
 			return
 		}
 
-		// ②′ 声明端格预登记校验（M-55，task-target-register T2）：该 role 在该栏
-		// registry∪sessions 从未出现 → 404 role_not_registered+该栏已存在格清单+
-		// 登记命令教学句（M-43 自指提示同款教育面）——错名新格声明当场 4xx，
-		// 「静默收错格」根治。controller 豁免（候裁 b：总线发起位常自有+bootstrap
-		// 死锁规避——空项目 registry 空时总控声明必须先行放行）；存量 sessions 命中
-		// 幂等放行（方案 c 双轨——升级后现役窗零打断）。
-		if role != "controller" {
+		// ②′ 声明端格预登记校验（M-55，task-target-register T2；M-58 候裁 a 空栏
+		// 缝制收敛）：该 role 在该栏 registry∪sessions 从未出现 → 404 role_not_
+		// registered+该栏已存在格清单+登记命令教学句（M-43 自指提示同款教育面）——
+		// 错名新格声明当场 4xx，「静默收错格」根治。controller 豁免收敛为**空栏缝**
+		// （M-58：非空栏 controller 照判存——「一格一人、全部不能创建」对 controller
+		// 同生效；豁免仅留 registry∪sessions 双空的栏=总控上桌首建 bootstrap 缝，
+		// 缝后自然闭合）；存量 sessions 命中幂等放行（方案 c 双轨——升级后现役窗
+		// 零打断）。
+		nonEmptyColumn, err := s.st.ColumnHasAnyIdentity(ref.ProjectID, ref.ColumnID)
+		if err != nil {
+			slog.Error("声明端空栏判定失败", "err", err)
+			types.WriteError(w, http.StatusInternalServerError, types.CodeInternalError, "声明端空栏判定失败")
+			return
+		}
+		// 进闸条件：栏非空（全 role 含 controller 照判存）或非 controller（空栏
+		// executor 仍须格登记——缝只对 controller 首建放行）。
+		if nonEmptyColumn || role != "controller" {
 			known, err := s.st.RoleKnown(ref.ProjectID, ref.ColumnID, role)
 			if err != nil {
 				slog.Error("声明端格判存失败", "err", err)
@@ -250,6 +260,39 @@ func (s *Server) sessionHeartbeat(next http.Handler) http.Handler {
 				types.WriteError(w, http.StatusNotFound, types.CodeRoleNotRegistered,
 					fmt.Sprintf("身份 role %q 在栏目 %s 未预登记（该 role 该栏从未出现）——%s找总控执行 aiteam role register --project %s --column %s --role %s 登记后重试",
 						role, colCode, detail, projCode, colCode, role))
+				return
+			}
+
+			// ②′′ 窗名预注册校验（M-58，task-session-register T1）：窗=总控预注册
+			// 白名单制——声明窗名在 registry.session（非空值行，候裁 d）∪sessions.name
+			// （存量历史行）双轨从未出现 → 404 session_not_registered+register
+			// --session 教学句。重开窗同名=白名单命中放行（upsert 同行零打断）；
+			// 换名=拦（一格一人在声明端的呈现）。空栏缝路径（controller 首建）不进
+			// 本闸——白名单全空的栏无窗可查。
+			winKnown, err := s.st.WindowKnown(ref.ProjectID, ref.ColumnID, sessName)
+			if err != nil {
+				slog.Error("声明端窗名判存失败", "err", err)
+				types.WriteError(w, http.StatusInternalServerError, types.CodeInternalError, "声明端窗名判存失败")
+				return
+			}
+			if !winKnown {
+				boundWin, bound, bindErr := s.st.RegisteredWindowOf(ref.ProjectID, ref.ColumnID, role)
+				if bindErr != nil {
+					boundWin, bound = "", false // 教学面降级不阻塞拒绝主语义
+				}
+				if bound {
+					// M-58 审查 P2-1（Phase B T7）教学句分叉：已绑窗名时教「换名须
+					// 先撤绑再绑新名」——不指「用被拦窗名登记」死路（原文案教
+					// register --session <被拦名>=不存在可成功路径）；P3-3 同根
+					// （现有窗名提示照给）。
+					types.WriteError(w, http.StatusNotFound, types.CodeSessionNotRegistered,
+						fmt.Sprintf("窗名 %q 在栏目 %s 未预注册（窗=总控预注册白名单制，一格一人）——该 role 已登记窗名 %q；换名须先撤绑（aiteam role register --project %s --column %s --role %s --session \"\"）再绑新名",
+							sessName, colCode, boundWin, projCode, colCode, role))
+					return
+				}
+				types.WriteError(w, http.StatusNotFound, types.CodeSessionNotRegistered,
+					fmt.Sprintf("窗名 %q 在栏目 %s 未预注册（窗=总控预注册白名单制，一格一人）——找总控执行 aiteam role register --project %s --column %s --role %s --session %s 登记后重试",
+						sessName, colCode, projCode, colCode, role, sessName))
 				return
 			}
 		}

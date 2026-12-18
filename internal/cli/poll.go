@@ -92,7 +92,8 @@ func runPoll(ctx context.Context, args []string, serverOverride string) int {
 	if proceed, exit := parseFlags(fs, args); !proceed {
 		return exit
 	}
-	ident, err := validateIdentity(id)
+	// M-60 T5：env 窗凭据通道三态解析（口径见 identity_env.go）。
+	ident, hostID, err := resolveIdentityEnv(id)
 	if err != nil {
 		return fail(err)
 	}
@@ -103,6 +104,20 @@ func runPoll(ctx context.Context, args []string, serverOverride string) int {
 	c, err := buildClient(id, ident, serverOverride)
 	if err != nil {
 		return fail(err)
+	}
+	// M-60 env 绑定解析态两跳：hop1 取绑定真身，hop2 纯显式发业务请求。
+	if hostID != "" {
+		if identComplete(ident) {
+			// 显式态：声明绑定面单跳（凭据头随显式四头）。
+			c.HostSession = hostID
+		} else {
+			// env 绑定解析态两跳：hop1 取绑定真身，hop2 纯显式零凭据头。
+			ident, err = applyEnvBoundIdentity(ctx, c, hostID)
+			if err != nil {
+				return fail(err)
+			}
+			c.Identity = ident
+		}
 	}
 	q := url.Values{}
 	q.Set("column", ident.Column)

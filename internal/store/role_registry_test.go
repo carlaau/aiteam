@@ -184,3 +184,190 @@ func TestRoleKnownEmptyRole(t *testing.T) {
 		t.Errorf("空串 RoleKnown = (%v, %v)，期望 (false, nil)", got, err)
 	}
 }
+
+// ---- M-58 会话行预注册制（task-session-register T1/T2/T3 判定源三函数）----
+
+// TestWindowKnown M-58 窗名白名单判存：registry.session（同坐标非空 session 列）
+// ∪ sessions.name（同坐标存量历史行）双轨任一命中=放行；空 session 快速 false；
+// 空值行（role 格登记不带 --session）不参与窗名白名单（候裁 d 定案）。
+func TestWindowKnown(t *testing.T) {
+	s := openTemp(t)
+	projectID, col05, col06 := roleRegFixture(t, s)
+
+	// registry 面：窗名绑定登记（role 格+窗名）。
+	if _, _, err := s.RegisterRole(projectID, col05, "executor_B", "executor-b-1", tsOffset(0)); err != nil {
+		t.Fatalf("登记窗名行失败: %v", err)
+	}
+	// registry 面：role 格登记（session 空——不参与窗名白名单）。
+	if _, _, err := s.RegisterRole(projectID, col05, "executor", "", tsOffset(0)); err != nil {
+		t.Fatalf("role 格登记失败: %v", err)
+	}
+	// sessions 面：存量历史行（含死行）。
+	t0 := tsOffset(0)
+	if _, err := s.DB.Exec(`INSERT INTO sessions (project_id, column_id, name, role, last_seen_at, created_at)
+		VALUES (?, ?, 'controller-A', 'controller', ?, ?)`, projectID, col05, t0, t0); err != nil {
+		t.Fatalf("插存量行失败: %v", err)
+	}
+
+	// 命中两态。
+	for _, tc := range []struct {
+		what, session string
+		want          bool
+	}{
+		{"registry 窗名命中", "executor-b-1", true},
+		{"sessions 存量命中", "controller-A", true},
+		{"空值 role 格行不进白名单", "executor", false},
+		{"未登记窗名", "ghost-window", false},
+		{"空 session 快速 false", "", false},
+	} {
+		got, err := s.WindowKnown(projectID, col05, tc.session)
+		if err != nil {
+			t.Fatalf("%s 判存失败: %v", tc.what, err)
+		}
+		if got != tc.want {
+			t.Errorf("%s（%q）= %v，期望 %v", tc.what, tc.session, got, tc.want)
+		}
+	}
+	// 异栏隔离：同窗名在 06 栏未登记。
+	if got, _ := s.WindowKnown(projectID, col06, "executor-b-1"); got {
+		t.Error("异栏同窗名 = true，期望 false（白名单同 project+column 坐标隔离）")
+	}
+}
+
+// TestRegisteredWindowOf M-58 一格一人闸判定源：返回同坐标同 role 已绑窗名
+// （registry.session 非空行）；未绑=false；同 role 二窗名登记拒绝面由登记端依此裁决。
+func TestRegisteredWindowOf(t *testing.T) {
+	s := openTemp(t)
+	projectID, col05, col06 := roleRegFixture(t, s)
+
+	if _, _, err := s.RegisterRole(projectID, col05, "executor_B", "executor-b-1", tsOffset(0)); err != nil {
+		t.Fatalf("登记失败: %v", err)
+	}
+	// role 格登记（空 session）不覆盖已绑窗名查询。
+	if _, _, err := s.RegisterRole(projectID, col05, "executor", "", tsOffset(0)); err != nil {
+		t.Fatalf("role 格登记失败: %v", err)
+	}
+
+	got, has, err := s.RegisteredWindowOf(projectID, col05, "executor_B")
+	if err != nil || !has || got != "executor-b-1" {
+		t.Errorf("RegisteredWindowOf = (%q,%v,%v)，期望 (executor-b-1,true,nil)", got, has, err)
+	}
+	if _, has, _ := s.RegisteredWindowOf(projectID, col05, "executor"); has {
+		t.Error("role 格（session 空）has = true，期望 false（空值行非窗名绑定）")
+	}
+	if _, has, _ := s.RegisteredWindowOf(projectID, col06, "executor_B"); has {
+		t.Error("异栏 has = true，期望 false（坐标隔离）")
+	}
+}
+
+// TestColumnHasAnyIdentity M-58 空栏缝判定源：registry∪sessions 任一行=非空栏
+// （controller 声明照判存）；双空=空栏（controller bootstrap 缝放行）。
+func TestColumnHasAnyIdentity(t *testing.T) {
+	s := openTemp(t)
+	projectID, col05, col06 := roleRegFixture(t, s)
+
+	if got, _ := s.ColumnHasAnyIdentity(projectID, col06); got {
+		t.Error("空栏（registry∪sessions 双空）= true，期望 false（空栏缝放行态）")
+	}
+	if _, _, err := s.RegisterRole(projectID, col05, "executor_B", "", tsOffset(0)); err != nil {
+		t.Fatalf("登记失败: %v", err)
+	}
+	if got, _ := s.ColumnHasAnyIdentity(projectID, col05); !got {
+		t.Error("registry 有行后 = false，期望 true（非空栏照判存）")
+	}
+}
+
+// TestRegisterRoleWindowBind M-58 幂等补绑（task-session-register T2 联动）：
+// role 格先登记（session 空）后 --session 补绑=「格先登记、窗后绑定」两步走动线
+// （空→非空信息增量放行，created 仍 false）；非空→非空换绑仍零写保留首登值
+// （一格一人闸上游在 handler 层先拒，store 层守恒防御）。
+func TestRegisterRoleWindowBind(t *testing.T) {
+	s := openTemp(t)
+	projectID, col05, _ := roleRegFixture(t, s)
+
+	// role 格先登记（session 空）。
+	if _, created, err := s.RegisterRole(projectID, col05, "executor_B", "", tsOffset(0)); err != nil || !created {
+		t.Fatalf("role 格登记 = (created=%v, err=%v)，期望 created=true 无错", created, err)
+	}
+	// 补绑：空→非空放行（updated 行回显新窗名）。
+	got, created, err := s.RegisterRole(projectID, col05, "executor_B", "executor-b-1", tsOffset(5))
+	if err != nil {
+		t.Fatalf("补绑失败: %v", err)
+	}
+	if created {
+		t.Error("补绑 created = true，期望 false（幂等键命中，非新插）")
+	}
+	if got.Session != "executor-b-1" {
+		t.Errorf("补绑后 session = %q，期望 executor-b-1", got.Session)
+	}
+	// 窗名白名单随即命中（补绑生效可观测面）。
+	if ok, _ := s.WindowKnown(projectID, col05, "executor-b-1"); !ok {
+		t.Error("补绑后 WindowKnown(executor-b-1) = false，期望 true")
+	}
+	// 非空→非空：仍零写保留首登值（守恒防御）。
+	got2, _, err := s.RegisterRole(projectID, col05, "executor_B", "other-window", tsOffset(10))
+	if err != nil {
+		t.Fatalf("换绑尝试失败: %v", err)
+	}
+	if got2.Session != "executor-b-1" {
+		t.Errorf("非空→非空 session = %q，期望保留首登 executor-b-1（零写）", got2.Session)
+	}
+}
+
+// TestRegisterRoleUnbind 撤绑（M-58 审查 P2-1，Phase B T7）：已绑窗名格以
+// register --session ""（空值）清空放行——「撤旧绑新」换名动线的命令面（现状
+// 幂等零写静默 no-op=TDD 红态）。清空后格仍在（格≠窗——RoleKnown 照判存），
+// registered 窗名可重绑（空→非空补绑分支复用）。
+func TestRegisterRoleUnbind(t *testing.T) {
+	s := openTemp(t)
+	projectID, col05, _ := roleRegFixture(t, s)
+
+	// 首绑窗名。
+	if _, created, err := s.RegisterRole(projectID, col05, "executor_B", "win-a", tsOffset(0)); err != nil || !created {
+		t.Fatalf("首绑失败: created=%v err=%v", created, err)
+	}
+	// 撤绑：空 session 清空放行。
+	entry, created, err := s.RegisterRole(projectID, col05, "executor_B", "", tsOffset(5))
+	if err != nil {
+		t.Fatalf("撤绑失败: %v", err)
+	}
+	if created {
+		t.Errorf("撤绑 created=%v，期望幂等更新 false", created)
+	}
+	if entry.Session != "" {
+		t.Errorf("撤绑后 session=%q，期望空（已清空）", entry.Session)
+	}
+	// 撤绑后重绑新窗名（空→非空补绑分支复用=换名动线全程走通）。
+	entry, created, err = s.RegisterRole(projectID, col05, "executor_B", "win-b", tsOffset(10))
+	if err != nil || created {
+		t.Fatalf("重绑新窗失败: created=%v err=%v", created, err)
+	}
+	if entry.Session != "win-b" {
+		t.Errorf("重绑 session=%q，期望 win-b", entry.Session)
+	}
+}
+
+// TestRegisterRoleUnbindKeepsBindings 撤绑×绑定表交互口径（预审 P2-6 定案）：
+// 撤绑不动 session_bindings（绑定表独立权威）——撤窗名登记后绑定解析照命中，
+// 文案提示「旧窗请关窗或显式重声明」（handler 面）。
+func TestRegisterRoleUnbindKeepsBindings(t *testing.T) {
+	s := openTemp(t)
+	const hostID = "sess_11111111-2222-4333-8444-555555555555"
+	if _, err := s.UpsertBinding(SessionBinding{
+		HostSessionID: hostID,
+		Project:       "p", Column: "05", Session: "win-a", Role: "executor", RuntimeScope: "main",
+	}, tsOffset(0)); err != nil {
+		t.Fatalf("预绑失败: %v", err)
+	}
+	projectID, col05, _ := roleRegFixture(t, s)
+	if _, _, err := s.RegisterRole(projectID, col05, "executor_B", "win-a", tsOffset(1)); err != nil {
+		t.Fatalf("首绑失败: %v", err)
+	}
+	if _, _, err := s.RegisterRole(projectID, col05, "executor_B", "", tsOffset(5)); err != nil {
+		t.Fatalf("撤绑失败: %v", err)
+	}
+	// 绑定表不受撤绑影响。
+	if _, ok, _ := s.GetBinding(hostID); !ok {
+		t.Error("撤绑竟影响绑定表，期望不动（P2-6 定案：绑定表独立）")
+	}
+}

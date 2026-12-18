@@ -1,0 +1,31 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${ZCODE_PLUGIN_ROOT}/hooks/run-hook.cmd\" hook heartbeat || \"${ZCODE_PLUGIN_ROOT}/hooks/run-hook.cmd\" hook heartbeat",
+            "timeoutMs": 10000,
+            "onError": "allow",
+            "statusMessage": "aiteam: 心跳上报…"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${ZCODE_PLUGIN_ROOT}/hooks/run-hook.cmd\" hook action || \"${ZCODE_PLUGIN_ROOT}/hooks/run-hook.cmd\" hook action",
+            "timeoutMs": 10000,
+            "onError": "allow",
+            "statusMessage": "aiteam: 动作观测…"
+          }
+        ]
+      }
+    ]
+  }
+}

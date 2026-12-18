@@ -11,11 +11,8 @@
       "command": "${user_config.aiteam_bin}",
       "args": [
         "mcp",
-        "--project", "${user_config.project}",
-        "--column", "${user_config.column}",
-        "--session", "${user_config.session}",
-        "--role", "${user_config.role}",
-        "--events-file", "${ZCODE_PROJECT_DIR}/.aiteam/events.jsonl"
+        "--events-file",
+        "${ZCODE_PROJECT_DIR}/.aiteam/events.jsonl"
       ],
       "env": {
         "AITEAM_SERVER": "${user_config.serve_url}",
@@ -54,26 +51,6 @@
       "default": "",
       "sensitive": true,
       "title": "aiteam serve 令牌"
-    },
-    "project": {
-      "type": "string",
-      "default": "",
-      "title": "身份-project（装后必配）"
-    },
-    "column": {
-      "type": "string",
-      "default": "",
-      "title": "身份-column（装后必配）"
-    },
-    "session": {
-      "type": "string",
-      "default": "",
-      "title": "身份-session（装后必配）"
-    },
-    "role": {
-      "type": "string",
-      "default": "",
-      "title": "身份-role（装后必配）"
     }
   }
 }

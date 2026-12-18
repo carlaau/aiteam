@@ -34,6 +34,12 @@ type historyMessage struct {
 	Sender    pollSenderData  `json:"sender"`
 	Receipt   *historyReceipt `json:"receipt"`
 	CreatedAt string          `json:"created_at"`
+
+	// M-61 4/6 观测面三列（Phase B T4 additive——服务端 QueryHistory 尾列镜像；
+	// omitempty 与服务端同型：caller 无关/未带身份零值缺省不噪行）。
+	TargetSessionName string `json:"target_session_name,omitempty"`
+	RelatedToMe       bool   `json:"related_to_me,omitempty"`
+	Acked             bool   `json:"acked,omitempty"`
 }
 
 // historyData 端点 #13 响应 data（§2.2 #13 恰 {messages} 一键）——--json 输出

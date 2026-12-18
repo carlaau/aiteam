@@ -233,7 +233,7 @@ aiteam init --project <项目code> --name "<项目名>"
 | **登记族（项目 / 栏目 / 会话 / 审计）** | | |
 | `project register / update / archive / unarchive / list` | 项目登记 / 修改 / 注销 / 软删恢复（幂等）/ 查询 | 目标参数 `--code`（见[安装配置 §4.1 撞名坑](docs/安装配置.md#4-首个项目全动线)）；`--name`；`--heartbeat-timeout` 项目级失联阈值；`--all` |
 | `column register / update / archive / unarchive / list` | 栏目登记 / 修改 / 注销 / 软删恢复（幂等）/ 查询 | `--project`（一参两用：身份项目=父项目）；`--column`=身份挂靠位（**须已存在**，非目标栏目）；`--code`（目标栏目，见[撞名坑](docs/安装配置.md#4-首个项目全动线)）；`--name` |
-| `role register / list` | 会话格预登记（v0.5.2 M-55：格=预登记资源，总控=户籍警——声明/投递双端校验，错名当场 4xx+近邻候选，幽灵格根治） | 身份四参一参两用=目标格域（`--role`=登记目标格角色，`--session`=该格默认会话名）；重复登记幂等回显 |
+| `role register / list` | 会话格+会话窗预登记（v0.5.2 M-55 格+v0.5.3 M-58 窗：格/窗=预登记资源，总控=户籍警——声明/投递双端校验，错名错窗当场 4xx+教学句，幽灵格/野窗根治） | 身份四参一参两用=目标格域（`--role`=登记目标格角色，`--session`=绑定窗名，一格一人：同 role 至多一窗名）；重复登记幂等回显；role 格先登记后 --session 补绑同语义 |
 | `session list` | 会话心跳面（在线 / 失联 + 哨兵活性） | `--project`（兼作过滤） |
 | `audit` | 登记类操作留痕查询 | `--action`；`--limit` |
 | **资源与调度** | | |
@@ -252,6 +252,8 @@ aiteam init --project <项目code> --name "<项目名>"
 注：`send` 成功后自动追加一行镜像（审计快照，git 跟踪，随项目正常提交流程走）——镜像根三态（v0.5.2 起）：`--mirror-root` 显式指定恒最高优先 > 缺省向上探测 git 根落 `<git根>/.aiteam/`（cwd 在仓库内任意子目录均可）> 未命中回落当前工作目录；镜像写失败时消息已入库，退出码 5 并在 stderr 给出待补行。
 注：`--to-session` 目标会话名在项目内跨栏多行同名时（v0.4.2 起）解析取发送方所在栏行；发送方栏无同名且多行歧义 → 409 `session_ambiguous` 附候选清单（`名称@栏目` 逐行，显式优于静默）；消费视角 poll/ack 同口径。存量治理 runbook 见 `docs/dev-guide/session-ambiguity-runbook.md`。
 注：**会话格预登记制**（v0.5.2 M-55）：格=预登记资源——总控 `aiteam role register` 预登记执行者格后执行者方可声明与收信；该 role 在该栏从未出现时，声明端 404 `role_not_registered`（附该栏已存在格清单+登记命令教学）、投递端 404 `target_not_found`（附 -/_ 形态近邻候选指认，如 executor-A→executor_A）；存量 sessions 历史格幂等放行（升级零打断）；`--allow-new` 为显式强投逃生（不猜不回退）。对家「各栏目自写发信脚本防错名」方案随本产品化退役（别名表形态可作 CLI wrapper 惯例保留）。
+
+注：**会话窗预注册制**（v0.5.3 M-58，一格一人）：M-55 预登记制从 role 格贯穿到 session 行——`--session <窗名>` 绑定窗后声明端校验窗名白名单（registry.session∪sessions.name 同坐标双轨），未登记窗名 404 `session_not_registered`（附 register --session 教学句+该 role 已绑窗名提示）；登记端一格一人闸：同 role 已绑窗名时第二窗名 409 `session_window_taken`。语义=「一格一人，总控预注册，其他功能全部不能创建」（用户定案原话）；存量 sessions 历史窗名白名单放行（升级零打断）；controller 豁免收敛为空栏缝（双空栏首建放行，非空栏照判存）——窗=白名单制，换名=拦截。
 注：收发闭环人肉演练动线（同机两终端各用一个会话名走通 send/poll/ack/watch 全链）见[安装配置 §4.2b](docs/安装配置.md#4-首个项目全动线)——首条演练命令即 `aiteam send … --to-role executor --level important --body "接入示例：请 poll 确认并回复"`。
 
 Web 看板（桌面三列 / 移动两页 / 亮暗双主题）的分区详解与只读判据见[安装配置 §9](docs/安装配置.md#9-web-看板桌面三列--移动两页)。
@@ -277,13 +279,14 @@ Web 看板（桌面三列 / 移动两页 / 亮暗双主题）的分区详解与�
 
 `aiteam mcp` 把 aiteam 四命令变成宿主的**四个原生 MCP 工具**（`aiteam_send` / `aiteam_poll` / `aiteam_ack` / `aiteam_status`，与 `send` / `poll` / `ack` / `status` 同源同语义）——任何支持 MCP（Model Context Protocol）的宿主（zcode / Claude Code / Cursor / …）无需贴接入指令即可原生调用通讯面。stdio 传输：宿主 spawn 子进程，stdin/stdout 逐行 JSON-RPC，进程生命周期随宿主会话（stdin 关闭即自然退场）。
 
-挂载命令完整形态（身份四参=四工具调用的**缺省身份**，工具参数显式传可覆盖）：
+挂载命令完整形态（身份四参**可选**=启动默认身份；v0.5.3 起推荐裸形态 `aiteam mcp`——身份绑定机制自动加载，见下）：
 
 ```text
-aiteam mcp --project <项目code> --column <栏目号> --session <会话名> --role <角色> [--server <服务地址>] [--token <令牌>]
+aiteam mcp [--project <项目code> --column <栏目号> --session <会话名> --role <角色>] [--server <服务地址>] [--token <令牌>]
 ```
 
-- **身份默认值机制**：启动四参即工具缺省身份——宿主里模型调用 `aiteam_send` 不必重复传身份；一格一人纪律照旧，同工作区多坐标=挂多个 server 条目（条目名各异、身份四参各异，每坐标一实例）。
+- **身份绑定机制（v0.5.3 M-60，自动加载正路）**：身份四参降格为「一次性声明+服务端绑定」——首次调用显式传四参成功一次即服务端自动绑定该窗，此后该窗全通道自动加载零传参零记忆（serve 按窗凭据〔宿主会话 id〕解析绑定表回填身份）；每次工具结果尾行 `identity=<项目>/<栏目>/<会话>/<角色> (bound|declared)` 回显所用身份（回显不对=显式传一次纠正即重绑）；CLI 五命令（send/poll/ack/status/watch）同机制——窗内裸跑零四参自动加载（env `ZCODE_SESSION_ID` 窗凭据），无窗凭据环境（keeper/裸终端）显式传恒可用。机制/双闸/退役清单详见[keeper 部署运维 §十四](docs/keeper部署运维.md#十四身份绑定运维m-60v053-起)。
+- **身份默认值机制（兼容形态）**：启动四参即工具缺省身份（单份默认——多窗同进程会误绑，属退役面；Phase B manifest 清除后裸形态+自动加载为唯一正路）；一格一人纪律照旧，同工作区多坐标=挂多个 server 条目（条目名各异、身份四参各异，每坐标一实例）。
 - **错名双端校验同受益**（v0.5.2 M-55）：`aiteam_send` 走同一 serve 投递端校验——目标 role 未登记同样 404 `target_not_found`+近邻候选，CLI/MCP 两形态同防错名（插件零改动自动生效）。
 - **边界**：`watch` 哨兵不做工具（值守仍走 CLI）；MCP 工具面不写本地镜像（等价 `--no-mirror`）；serve 地址与 token 解析链同 CLI（显式 flag 优先，缺省走 `.aiteam/cli.json` 查找链）；错误分层：协议级 `-32602`=参数面本地校验（零网络），工具结果 `isError:true`=serve 拒绝/不可达（文案与 CLI 同源透传）。运维面（部署要点/常见故障速查）见[keeper 部署运维 §十一](docs/keeper部署运维.md#十一mcp-server-运维宿主挂载形态v052-起)。
 
@@ -368,7 +371,7 @@ zcode plugins uninstall aiteam@<marketplace-id> --force                  # 卸�
 ### 预期管理（v1 边界）
 
 - **桌面实测为批后项**（真实加载面/安装 UI/面板目检=用户侧动作），且前提=先换含 T2/T3 构建件的 aiteam（见上）；agent 不代做 UI 步骤。
-- **hooks 不随插件装**：值守/心跳照 Phase 1 通道项目级/用户级手配（见[keeper 部署运维 §十](docs/keeper部署运维.md#十hook-观测层zcode-宿主-hookv052-phase-1-起)）——插件 hooks 并入候「免身份 hook 载体」立项。
+- **hooks 随插件自带（v0.5.3 Phase B 起）**：Stop 心跳上报+PostToolUse 动作观测经 wrapper 调 `aiteam hook`——身份=绑定表自动解析+显式传回落（用户零手编零身份参数）；wrapper 二进制探测链 AITEAM_BIN→~/.aiteam/aiteam→PATH，无 aiteam 静默 exit 0 恒不阻塞宿主。装插件/改 hook 配置后**重启会话生效**（宿主启动时快照 hooks 配置）。未装插件的值守仍走 CLI/手配通道（见[keeper 部署运维 §十四](docs/keeper部署运维.md#十四身份绑定运维m-60v053-起)）。
 - **面板 keeper 区块=占位**「候 keeper 复活」（runs 查询端点未做）；MCP server 空闲 30s 回收随宿主——会话关=面板停刷新，重开自愈，非缺陷。
 - manifest 无 hooks/isolation 键；UNSUPPORTED 四字段（channels/lspServers/outputStyles/settings）不使用；init 用户的工作区技能副本遮蔽插件三件技能（优先级 user>workspace>plugin，冗余无害）。
 

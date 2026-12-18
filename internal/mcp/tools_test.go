@@ -101,6 +101,16 @@ func wantInvalidParams(t *testing.T, m map[string]any) {
 	}
 }
 
+// stripIdentityLine 剥 T6 回显尾行（M-60 起 2xx 结果统一带换行 identity=…）——
+// 既有「text 恰为…」断言聚焦业务面，回显行存在性归 tools_m60_test.go 专测。
+func stripIdentityLine(text string) string {
+	const echoKey = "\nidentity="
+	if i := strings.LastIndex(text, echoKey); i >= 0 {
+		return text[:i]
+	}
+	return text
+}
+
 // wantHeader 断言请求头身份值（身份四头透传面）。
 func wantHeader(t *testing.T, r *http.Request, key, want string) {
 	t.Helper()
@@ -142,7 +152,7 @@ func TestStatusToolPassesIdentityAndPassesThrough(t *testing.T) {
 	defer ts.Close()
 
 	m := callTool(t, newToolDeps(t, ts.URL), "aiteam_status", "{}")
-	text := wantToolResult(t, m, false)
+	text := stripIdentityLine(wantToolResult(t, m, false))
 	var got map[string]any
 	if err := json.Unmarshal([]byte(text), &got); err != nil {
 		t.Fatalf("text 非合法 JSON: %v（text: %q）", err, text)
@@ -216,7 +226,7 @@ func TestSendToolEndToEnd(t *testing.T) {
 
 	m := callTool(t, newToolDeps(t, ts.URL),
 		"aiteam_send", `{"to_role":"controller","body":"开工"}`)
-	text := wantToolResult(t, m, false)
+	text := stripIdentityLine(wantToolResult(t, m, false))
 	if text != "send OK seq=7 落格=proj-a/05/controller" {
 		t.Errorf("text = %q, want %q", text, "send OK seq=7 落格=proj-a/05/controller")
 	}
@@ -248,7 +258,7 @@ func TestSendToolExplicitIdentityAndToColumn(t *testing.T) {
 
 	m := callTool(t, newToolDeps(t, ts.URL), "aiteam_send",
 		`{"project":"p2","column":"06","session":"s2","role":"r2","to_role":"executor","to_column":"07","level":"important","body":"x"}`)
-	text := wantToolResult(t, m, false)
+	text := stripIdentityLine(wantToolResult(t, m, false))
 	if text != "send OK seq=9 落格=p2/07/executor" {
 		t.Errorf("text = %q, want %q", text, "send OK seq=9 落格=p2/07/executor")
 	}
@@ -318,7 +328,7 @@ func TestPollToolEndToEnd(t *testing.T) {
 	defer ts.Close()
 
 	m := callTool(t, newToolDeps(t, ts.URL), "aiteam_poll", "{}")
-	text := wantToolResult(t, m, false)
+	text := stripIdentityLine(wantToolResult(t, m, false))
 	var got, want map[string]any
 	if err := json.Unmarshal([]byte(text), &got); err != nil {
 		t.Fatalf("text 非合法 JSON: %v", err)
@@ -378,7 +388,7 @@ func TestAckToolEndToEnd(t *testing.T) {
 	defer ts.Close()
 
 	m := callTool(t, newToolDeps(t, ts.URL), "aiteam_ack", `{"seq":42}`)
-	text := wantToolResult(t, m, false)
+	text := stripIdentityLine(wantToolResult(t, m, false))
 	if text != "OK position=42" {
 		t.Errorf("text = %q, want %q", text, "OK position=42")
 	}
@@ -589,7 +599,7 @@ func TestAckToolExplicitIdentityOverrides(t *testing.T) {
 
 	m := callTool(t, newToolDeps(t, ts.URL), "aiteam_ack",
 		`{"project":"p2","column":"06","session":"s2","role":"r2","seq":5}`)
-	if text := wantToolResult(t, m, false); text != "OK position=5" {
+	if text := stripIdentityLine(wantToolResult(t, m, false)); text != "OK position=5" {
 		t.Errorf("text = %q, want %q", text, "OK position=5")
 	}
 }

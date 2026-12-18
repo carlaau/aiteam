@@ -35,6 +35,8 @@ import (
 	"time"
 
 	"aiteam/internal/client"
+
+	"aiteam/internal/store"
 )
 
 // 常量面。
@@ -106,14 +108,25 @@ func runHookHeartbeat(ctx context.Context, args []string, serverOverride string)
 	if proceed, exit := parseFlags(fs, args); !proceed {
 		return exit
 	}
+	// ① 读 stdin（宽松契约，M-60 T1 提前——绑定解析回落需要 stdin session_id）：
+	//    宿主 Stop hook input JSON 取 sessionId（session_id 主形态/sessionId 容错
+	//    形态）；空 stdin/坏 JSON/超限=零值忽略不报错。
+	in := parseHookStdin(hookStdin)
 	ident, err := validateIdentity(id)
 	if err != nil {
-		return fail(err)
+		// M-60 Phase B T1（task-m60-phaseb）绑定解析式：显式缺→stdin session_id
+		// 凭据头-only→serve 回显契约双头取绑定四元组（与 CLI env/MCP _meta hop1
+		// 同构）；stdin 无 id=用法错退 2（现状零破坏）；未命中/解析失败=stderr
+		// 诊断+降级 exit 0（观测层恒 0 惯例——T0 实证覆盖面=主窗 only）。
+		resolved, hit, rerr := resolveHookBoundIdentity(ctx, id, in, serverOverride)
+		if rerr != nil {
+			return fail(rerr)
+		}
+		if !hit {
+			return 0
+		}
+		ident = resolved
 	}
-
-	// ① 读 stdin（宽松契约）：宿主 Stop hook input JSON 取 sessionId（session_id
-	//    主形态/sessionId 容错形态）；空 stdin/坏 JSON/超限=零值忽略不报错。
-	in := parseHookStdin(hookStdin)
 
 	// ② 心跳文件落位（主职）：mtime 即心跳信号——消费方只看 mtime，内容为单行
 	//    JSON 人读机读双用。写失败=stderr 一行诊断降级继续（补挂链路独立于落盘，
@@ -192,6 +205,38 @@ func writeHeartbeatFile(dir string, ident client.Identity, sessionID string) err
 	name := hookSanitizeNamePart(ident.Project) + "_" + hookSanitizeNamePart(ident.Column) + "_" +
 		hookSanitizeNamePart(ident.Session) + "_" + hookSanitizeNamePart(ident.Role) + ".json"
 	return os.WriteFile(filepath.Join(dir, name), append(line, '\n'), 0o644)
+}
+
+// resolveHookBoundIdentity hook 通道绑定解析（M-60 Phase B T1）：stdin session_id
+// 形态校验同双闸→buildClient（零身份——凭据头 only）→resolveBoundIdentity 两跳
+// hop1（serve 回显契约双头，Phase A T2 唯一契约源）。返回 (ident, hit, err)：
+// hit=true=绑定四元组；hit=false+err=nil=未命中/解析失败（stderr 已诊断，调用方
+// 降级 exit 0）；err≠nil=用法错（stdin 无 id——调用方 fail 退 2 现状口径）。
+func resolveHookBoundIdentity(ctx context.Context, id identityFlags, in hookStdinFields, serverOverride string) (client.Identity, bool, error) {
+	sid := strings.TrimSpace(in.sessionID)
+	if sid == "" {
+		return client.Identity{}, false, fmt.Errorf("%w: 缺少必填身份参数: --project, --column, --session, --role（且 stdin 无 session_id 可绑定解析）", ErrUsage)
+	}
+	if err := store.ValidateHostSessionID(sid); err != nil {
+		// 形态坏（子代理 id/直配字面量）=降级非用法错——stdin 宿主输入零信任，
+		// 观测层宽松契约：stderr 诊断+跳过。
+		const diagBad = "aiteam hook: 窗凭据形态不合法跳过绑定解析: %v\n"
+		fmt.Fprintf(os.Stderr, diagBad, err)
+		return client.Identity{}, false, nil
+	}
+	c, err := buildClient(id, client.Identity{}, serverOverride)
+	if err != nil {
+		const diagClient = "aiteam hook: 客户端构造失败跳过绑定解析: %v\n"
+		fmt.Fprintf(os.Stderr, diagClient, err)
+		return client.Identity{}, false, nil
+	}
+	ident, err := resolveBoundIdentity(ctx, c, sid)
+	if err != nil {
+		const diagBind = "aiteam hook: 绑定解析失败跳过（%v）——该窗首次使用请显式传身份四参，成功一次即服务端绑定\n"
+		fmt.Fprintf(os.Stderr, diagBind, err)
+		return client.Identity{}, false, nil
+	}
+	return ident, true, nil
 }
 
 // hookEnsureSentinel 哨兵自检+自动补挂（尽力而为，任何失败 stderr 一行诊断+跳过
@@ -327,14 +372,25 @@ func runHookAction(args []string) int {
 	if proceed, exit := parseFlags(fs, args); !proceed {
 		return exit
 	}
+	// M-60 Phase B T1：stdin 提前（绑定解析回落需要）——定位与身份解析共用一次
+	// 宽松解析。
+	in := parseHookStdin(hookStdin)
 	ident, err := validateIdentity(id)
 	if err != nil {
-		return fail(err)
+		// 绑定解析式（同 heartbeat 口径）：未命中/失败=stderr 诊断+跳过落行
+		// exit 0（身份缺=行无归属坐标，不落孤儿行）；stdin 无 id=用法错退 2。
+		resolved, hit, rerr := resolveHookBoundIdentity(context.Background(), id, in, "")
+		if rerr != nil {
+			return fail(rerr)
+		}
+		if !hit {
+			return 0
+		}
+		ident = resolved
 	}
 
 	// 工作区根定位：stdin cwd 优先（宿主工作区语义），回退进程 cwd；--events-dir
 	// 显式给=直接作 .aiteam 目录（测试注入面）。
-	in := parseHookStdin(hookStdin)
 	aiteamDir := eventsDir
 	if aiteamDir == "" {
 		root := in.cwd

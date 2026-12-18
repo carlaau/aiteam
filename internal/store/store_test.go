@@ -16,7 +16,8 @@ import (
 // 第 11 表 progress_reports 系 d722b93 全局变更窗（FR23 进度上报）增补；
 // 第 12 表 recalled_messages 系 v0.4-b5 撤回墓碑（M-36，迁移 v4 增补）；
 // 第 13 表 keeper_runs 系 v0.5-b1 keeper 回合登记表（M-44，迁移 v5 增补）；
-// 第 14 表 role_registry 系 v0.5.2-M55 会话格预登记表（迁移 v6 增补）。
+// 第 14 表 role_registry 系 v0.5.2-M55 会话格预登记表（迁移 v6 增补）；
+// 第 15 表 session_bindings 系 v0.5.3-M60 宿主会话绑定表（迁移 v7 增补）。
 var wantTables = []string{
 	"projects", "columns", "sessions", "sentinels", "messages",
 	"message_receipts", "ack_positions", "resources", "stage_windows", "audit_log",
@@ -24,6 +25,7 @@ var wantTables = []string{
 	"recalled_messages",
 	"keeper_runs",
 	"role_registry",
+	"session_bindings",
 }
 
 // wantTriggers §3.3 append-only 触发器清单。

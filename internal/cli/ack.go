@@ -55,7 +55,9 @@ func runAck(ctx context.Context, args []string, serverOverride string) int {
 	if proceed, exit := parseFlags(fs, args); !proceed {
 		return exit
 	}
-	ident, err := validateIdentity(id)
+	// M-60 T5：env 窗凭据通道三态解析（显式齐全=现状/env 全缺=绑定解析态两跳/
+	// 双缺或部分显式=退 2 教学句）。
+	ident, hostID, err := resolveIdentityEnv(id)
 	if err != nil {
 		return fail(err)
 	}
@@ -73,6 +75,22 @@ func runAck(ctx context.Context, args []string, serverOverride string) int {
 	c, err := buildClient(id, ident, serverOverride)
 	if err != nil {
 		return fail(err)
+	}
+	// M-60 env 绑定解析态两跳：hop1 取绑定真身，hop2 纯显式发业务请求。
+	identSource := "declared"
+	if hostID != "" {
+		if identComplete(ident) {
+			// 显式态：声明绑定面单跳（凭据头随显式四头——serve 声明态成功后绑定）。
+			c.HostSession = hostID
+		} else {
+			// env 绑定解析态两跳：hop1 取绑定真身，hop2 纯显式零凭据头。
+			ident, err = applyEnvBoundIdentity(ctx, c, hostID)
+			if err != nil {
+				return fail(err)
+			}
+			c.Identity = ident
+			identSource = "bound"
+		}
 	}
 
 	// ① 位点推进（#11）：column/role/session/seq 全走 query（§2.2 #11 请求面，
@@ -117,6 +135,7 @@ func runAck(ctx context.Context, args []string, serverOverride string) int {
 	} else {
 		fmt.Fprintf(os.Stdout, "OK position=%d\n", pos.MailboxPosition)
 	}
+	fmt.Fprintln(os.Stdout, identityEchoSuffix(ident, identSource)) // M-60 T6 回显行（人类形态）
 	return 0
 }
 

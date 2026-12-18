@@ -172,7 +172,7 @@ func TestPanelBoardUsesStartupIdentity(t *testing.T) {
 	defer ts.Close()
 
 	m := callTool(t, newToolDeps(t, ts.URL), "aiteam_panel_board", "{}")
-	text := wantToolResult(t, m, false)
+	text := stripIdentityLine(wantToolResult(t, m, false))
 	var got map[string]any
 	if err := json.Unmarshal([]byte(text), &got); err != nil {
 		t.Fatalf("text 非合法 JSON: %v（text: %q）", err, text)
@@ -215,7 +215,7 @@ func TestPanelMailboxStatsShape(t *testing.T) {
 	defer ts.Close()
 
 	m := callTool(t, newToolDeps(t, ts.URL), "aiteam_panel_mailbox", "{}")
-	text := wantToolResult(t, m, false)
+	text := stripIdentityLine(wantToolResult(t, m, false))
 	var got struct {
 		MailboxPosition int64 `json:"mailbox_position"`
 		DialogPosition  int64 `json:"dialog_position"`
@@ -271,7 +271,7 @@ func TestPanelMailboxStatsTruncationFlag(t *testing.T) {
 	defer ts.Close()
 
 	m := callTool(t, newToolDeps(t, ts.URL), "aiteam_panel_mailbox", "{}")
-	text := wantToolResult(t, m, false)
+	text := stripIdentityLine(wantToolResult(t, m, false))
 	var got struct {
 		Pending    int64 `json:"pending"`
 		UnreadHead []struct {
@@ -331,7 +331,7 @@ func TestPanelEventsTailWindowPagination(t *testing.T) {
 
 	// 缺省窗：5 行全量，时序保持。
 	m := callTool(t, deps, "aiteam_panel_events", "{}")
-	text := wantToolResult(t, m, false)
+	text := stripIdentityLine(wantToolResult(t, m, false))
 	var got struct {
 		Path      string            `json:"path"`
 		Total     int               `json:"total"`
@@ -426,7 +426,7 @@ func TestPanelEventsMalformedPagination(t *testing.T) {
 	}
 	// 缺省窗（page=1,limit=5）：最新 5 条合法行，不 panic。
 	m := callTool(t, deps, "aiteam_panel_events", `{"page":1,"limit":5}`)
-	text := wantToolResult(t, m, false)
+	text := stripIdentityLine(wantToolResult(t, m, false))
 	if err := json.Unmarshal([]byte(text), &got); err != nil {
 		t.Fatalf("text 非合法 JSON: %v\ntext: %s", err, text)
 	}
@@ -480,7 +480,7 @@ func TestPanelEventsValidationAndMissing(t *testing.T) {
 	}
 
 	m := callTool(t, deps, "aiteam_panel_events", "{}")
-	text := wantToolResult(t, m, false)
+	text := stripIdentityLine(wantToolResult(t, m, false))
 	var got struct {
 		Total  int               `json:"total"`
 		Events []json.RawMessage `json:"events"`
@@ -530,7 +530,7 @@ func TestPanelEventsCwdProbeFallback(t *testing.T) {
 	deps := &ToolDeps{Client: client.NewClient("http://127.0.0.1:1", "", mcpDefaultIdentity),
 		Identity: mcpDefaultIdentity, EventsFile: ""}
 	m := callTool(t, deps, "aiteam_panel_events", "{}")
-	text := wantToolResult(t, m, false)
+	text := stripIdentityLine(wantToolResult(t, m, false))
 	var got struct {
 		Path   string            `json:"path"`
 		Total  int               `json:"total"`

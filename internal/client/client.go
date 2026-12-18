@@ -56,6 +56,10 @@ type Client struct {
 	BaseURL  string   // 服务地址（查找链产物，不带尾斜杠）
 	Token    string   // 空=不注入 Authorization（§2.1 鉴权默认关）
 	Identity Identity // 身份四元组，每请求转四头
+	// HostSession 窗凭据头值（M-60 绑定解析通道，task-m60-bindings T2/T3/T5）：
+	// 非空时每请求注入 X-Aiteam-Host-Session——serve 身份解析中间件据此解析绑定
+	// 表（命中回填身份/声明态成功后落绑定）。空=零凭据头（现状形态零扰）。
+	HostSession string
 }
 
 // NewClient 构造 CLI 客户端：默认 30s 整请求超时——连接拒绝即刻失败，网络黑洞
@@ -91,6 +95,16 @@ const maxRespBodyBytes = 8 << 20
 //   - 网络层失败/响应中途断链统一包装为 *UnreachableError（AC17.4 → 退出 3）；
 //   - 响应体超限/2xx 但 body 非 JSON 属协议异常，返回普通错误（CLI 层归退出 1）。
 func (c *Client) Do(ctx context.Context, method, path string, body, out any) error {
+	_, err := c.DoWithHeaders(ctx, method, path, body, out)
+	return err
+}
+
+// DoWithHeaders Do 的响应头暴露变体（M-60 回显契约消费面，task-m60-bindings
+// T6/T2）：返回 2xx 响应的 Header（身份解析回显双头 X-Aiteam-Identity/
+// X-Aiteam-Identity-Source 从此读取——serve 端权威来源标注）；非 2xx 分支
+// resp.Body 已消费、头仍可读但调用方语义上只关心错误（返回 nil Header+err）。
+// 其余语义与 Do 逐字同（Do=本方法的薄壳）。
+func (c *Client) DoWithHeaders(ctx context.Context, method, path string, body, out any) (http.Header, error) {
 	// 缺头斜杠补齐：调用方手滑传 "api/v1/ping" 不至于拼出 ...8310api/v1/ping。
 	if !strings.HasPrefix(path, "/") {
 		path = "/" + path
@@ -99,14 +113,14 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return fmt.Errorf("请求体序列化失败: %w", err)
+			return nil, fmt.Errorf("请求体序列化失败: %w", err)
 		}
 		payload = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method,
 		strings.TrimSuffix(c.BaseURL, "/")+path, payload) // TrimSuffix：未走 NewClient 直构也有尾斜杠防御
 	if err != nil {
-		return fmt.Errorf("构造请求失败: %w", err)
+		return nil, fmt.Errorf("构造请求失败: %w", err)
 	}
 	req.Header.Set("Accept", types.ContentTypeJSON)
 	if body != nil {
@@ -122,7 +136,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 	if err != nil {
 		// 连接拒绝/超时/DNS 失败等网络层错误统一不可达语义（AC17.4 全命令
 		// 适用）：保留底层原因供 stderr 展示，CLI 层映射退出 3。
-		return &UnreachableError{Err: err, ServerAddr: c.BaseURL}
+		return nil, &UnreachableError{Err: err, ServerAddr: c.BaseURL}
 	}
 	defer resp.Body.Close()
 
@@ -131,28 +145,29 @@ func (c *Client) Do(ctx context.Context, method, path string, body, out any) err
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBodyBytes+1))
 	if err != nil {
 		// 响应中途断链对用户表现同样是「服务不可达」，归 AC17.4 语义。
-		return &UnreachableError{Err: err, ServerAddr: c.BaseURL}
+		return nil, &UnreachableError{Err: err, ServerAddr: c.BaseURL}
 	}
 	if len(raw) > maxRespBodyBytes {
 		// 协议异常非网络不可达（连接是好的）、也非 {error} 业务错（无 code
 		// 可透传）——普通错误由 CLI 层归退出 1（未知内部错误兜底）。
-		return fmt.Errorf("响应体超过上限 %d 字节（server=%s）", maxRespBodyBytes, c.BaseURL)
+		return nil, fmt.Errorf("响应体超过上限 %d 字节（server=%s）", maxRespBodyBytes, c.BaseURL)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return decodeAPIError(resp.StatusCode, raw)
+		return nil, decodeAPIError(resp.StatusCode, raw)
 	}
 	if out != nil {
 		// {data} 包裹解析：Data 持有的非 nil 指针会被 encoding/json 直接填充。
 		if err := json.Unmarshal(raw, &types.DataResponse{Data: out}); err != nil {
-			return fmt.Errorf("响应解析失败（HTTP %d）: %w", resp.StatusCode, err)
+			return nil, fmt.Errorf("响应解析失败（HTTP %d）: %w", resp.StatusCode, err)
 		}
 	}
-	return nil
+	return resp.Header, nil
 }
 
-// applyHeaders 注入身份四头（types 共享契约常量）与 Bearer token：空值字段跳过，
-// 由服务端心跳中间件对缺失头统一 400（§7.1 ①），client 不重复校验。
+// applyHeaders 注入身份四头（types 共享契约常量）、窗凭据头（M-60）与 Bearer
+// token：空值字段跳过，由服务端心跳中间件对缺失头统一 400（§7.1 ①），client
+// 不重复校验。
 func (c *Client) applyHeaders(req *http.Request) {
 	if c.Identity.Project != "" {
 		req.Header.Set(types.HeaderAiteamProject, c.Identity.Project)
@@ -165,6 +180,9 @@ func (c *Client) applyHeaders(req *http.Request) {
 	}
 	if c.Identity.Role != "" {
 		req.Header.Set(types.HeaderAiteamRole, c.Identity.Role)
+	}
+	if c.HostSession != "" {
+		req.Header.Set(types.HeaderAiteamHostSession, c.HostSession)
 	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", BearerPrefix+c.Token)

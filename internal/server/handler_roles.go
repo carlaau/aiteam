@@ -50,6 +50,26 @@ func (s *Server) handleRoleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 一格一人闸（M-58，task-session-register T2）：同 role 已绑窗名（registry
+	// .session 非空行）时再登记第二窗名 → 409 session_window_taken+一格一人教学句
+	// +现有窗名提示。同窗名重放不拦（继续走 RegisterRole 幂等前置查=200 already_
+	// registered）；role 格预登记（session 空）不受闸——格登记与窗名绑定分离。
+	sessName := strings.TrimSpace(req.Session)
+	if sessName != "" {
+		boundWin, bound, err := s.st.RegisteredWindowOf(ref.ProjectID, ref.ColumnID, role)
+		if err != nil {
+			slog.Error("已绑窗名查询失败", "err", err)
+			types.WriteError(w, http.StatusInternalServerError, types.CodeInternalError, "已绑窗名查询失败")
+			return
+		}
+		if bound && boundWin != sessName {
+			types.WriteError(w, http.StatusConflict, types.CodeSessionWindowTaken,
+				fmt.Sprintf("role %q 在栏目 %s 已登记窗名 %q（一格一人：同 role 至多一窗名，换名=先撤旧窗名登记再绑新名）——第二窗名 %q 拒绝",
+					role, colCode, boundWin, sessName))
+			return
+		}
+	}
+
 	entry, created, err := s.st.RegisterRole(ref.ProjectID, ref.ColumnID, role, req.Session, types.NowUTC())
 	if err != nil {
 		slog.Error("role 登记失败", "err", err)
@@ -72,13 +92,22 @@ func (s *Server) handleRoleRegister(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusOK
 		status = "already_registered"
 	}
-	types.WriteData(w, code, map[string]any{
+	resp := map[string]any{
 		"id":         entry.ID,
 		"role":       entry.Role,
 		"session":    entry.Session,
 		"created_at": entry.CreatedAt,
 		"status":     status,
-	})
+	}
+	// 撤绑响应补句（M-58 审查 P2-1，Phase B T7；撤绑×绑定表交互口径 P2-6 定案）：
+	// 空 session 请求且格已清空=本次为撤绑——提示位点欠账归格零丢失+绑定表独立
+	// 不受影响+旧窗处置指路。撤绑判定=RegisteredWindowOf 已查不到（清空后置）。
+	if sessName == "" && entry.Session == "" {
+		if _, bound, _ := s.st.RegisteredWindowOf(ref.ProjectID, ref.ColumnID, role); !bound {
+			resp["notice"] = "已撤绑 role 窗名（信箱 pending 归格不随窗名，位点欠账零丢失）；不动绑定表（绑定表独立权威）——旧窗请关窗或显式重声明"
+		}
+	}
+	types.WriteData(w, code, resp)
 }
 
 // handleRoleList GET /api/v1/roles?project=&column=：该栏预登记清单（registry

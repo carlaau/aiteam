@@ -94,6 +94,25 @@ var migrations = []migration{
   created_at TEXT    NOT NULL,
   UNIQUE (project_id, column_id, role)
 )`},
+	// v0.5.3-M60 宿主会话绑定表（M-60 Phase A，task-m60-bindings T1）：主轴=「服务
+	// 端绑定表+全通道自动加载」——调用面自动携带窗凭据（host session id）→本表
+	// 解析→身份自动加载，AI 零记忆零传参；四参降格为「一次性声明+服务端登记」。
+	// PK=host_session_id 一窗一行（最近绑定 wins，重绑覆盖=自愈闭环）；存 code 文本
+	// 非 id 外键（绑定解析早于项目/栏目存在性校验，serve 层解析链回填后由既有
+	// 心跳链校验——与声明面同一防线）。写入权双闸见 ValidateHostSessionID/
+	// UpsertBinding（id 形态 sess_<uuid> 41 位+runtime_scope=main；子代理 id 拒落表
+	// 仅请求级解析）。表 DDL 单源在本迁移（IF NOT EXISTS 幂等），不入 schema.sql
+	// ——沿用 v4/v5/v6 条目论证。CRUD 与解析见 session_bindings.go。
+	{7, `CREATE TABLE IF NOT EXISTS session_bindings (
+  host_session_id TEXT PRIMARY KEY,
+  project         TEXT NOT NULL,
+  column          TEXT NOT NULL,
+  session         TEXT NOT NULL,
+  role            TEXT NOT NULL,
+  runtime_scope   TEXT NOT NULL DEFAULT 'main',
+  bound_at        TEXT NOT NULL,
+  last_used_at    TEXT NOT NULL
+)`},
 }
 
 // SchemaVersion 当前 schema 最新版本号（=migrations 末条 version，版本连续 1..N）。

@@ -18,6 +18,17 @@ const (
 	HeaderAiteamRole    = "X-Aiteam-Role"    // 角色（前缀轻校验：controller / executor / executor_<标识>，§7.1；类广播用 --bus 不走 role 目标）
 )
 
+// 身份绑定契约头/回显头（M-60 Phase A，task-m60-bindings T2）：HeaderAiteamHost-
+// Session=窗凭据请求头（宿主会话 id，CLI env 通道/MCP _meta 通道经 client 注入）；
+// 回显双头=身份解析契约（Phase B hook 唯一契约源）——X-Aiteam-Identity 回显所用
+// 身份完整四元组（<p>/<c>/<s>/<r>），X-Aiteam-Identity-Source 标注来源
+// （bound=绑定解析回填｜declared=显式四参声明）。
+const (
+	HeaderAiteamHostSession    = "X-Aiteam-Host-Session"    // 窗凭据头（宿主会话 id）
+	HeaderAiteamIdentity       = "X-Aiteam-Identity"        // 回显：所用身份四元组
+	HeaderAiteamIdentitySource = "X-Aiteam-Identity-Source" // 回显：bound | declared
+)
+
 // 通用错误码（§2.4）：全部端点共有的机器码集中此处；端点特有码随各业务域定义。
 const (
 	CodeNotFound         = "not_found"          // 路径未注册（404）
@@ -73,8 +84,11 @@ const (
 // 4xx+近邻候选，「静默建格幽灵格」与「静默收错格」两坑根治。404 不用 409 的
 // 理由与 target_session_not_found 同构：语义=「目标格未登记不存在」。
 const (
-	CodeRoleNotRegistered = "role_not_registered" // 声明端：身份 role 该栏从未出现（404，中间件心跳面）
-	CodeTargetNotFound    = "target_not_found"    // 投递端：direct 目标 role 该栏从未出现（404，send handler）
+	CodeRoleNotRegistered    = "role_not_registered"    // 声明端：身份 role 该栏从未出现（404，中间件心跳面）
+	CodeSessionNotRegistered = "session_not_registered" // 声明端：窗名未预注册（404，M-58 一格一人白名单闸）
+	CodeSessionWindowTaken   = "session_window_taken"   // 登记端：同 role 已绑他窗名，第二窗名拒绝（409，M-58 一格一人闸）
+	CodeBindingNotFound      = "binding_not_found"      // 绑定解析未命中（404，M-60：窗凭据无绑定且无显式四参——教学句指路声明一次即绑定）
+	CodeTargetNotFound       = "target_not_found"       // 投递端：direct 目标 role 该栏从未出现（404，send handler）
 )
 
 // B2-5 回执/历史错误码（§2.4 逐字面量）：#12 特有语义二码。already_recepted

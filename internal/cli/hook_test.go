@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"aiteam/internal/types"
 	"context"
 	"encoding/json"
 	"errors"
@@ -644,4 +645,142 @@ func TestHookHeartbeatOversizeStdinDropped(t *testing.T) {
 // boolJSON bool 转 JSON 字面量（canned 响应拼装用）。
 func boolJSON(b bool) string {
 	return strconv.FormatBool(b)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// M-60 Phase B T1（task-m60-phaseb）：hook 通道绑定解析式——显式四参优先（现状
+// 零破坏），显式缺→stdin session_id 凭据头-only hop1→serve 回显契约双头
+// （X-Aiteam-Identity+Source——Phase A T2 唯一契约源）取绑定四元组；无绑定命中
+// =stderr 诊断+降级 exit 0（观测层恒 0 惯例）；stdin 无 id=用法错退 2（现状）。
+// 覆盖面=T0 实证主窗 only（子代理不触发 PostToolUse——账本 T0 段）。
+// ─────────────────────────────────────────────────────────────────────────────
+
+// hookEchoServe 回显契约假 serve（hop1 形态）：回显双头+2xx；mode=miss 时 404
+// binding_not_found。
+func hookEchoServe(t *testing.T, miss bool) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/projects" {
+			t.Errorf("hop1 path = %q, want /api/v1/projects", r.URL.Path)
+		}
+		if r.Header.Get(types.HeaderAiteamHostSession) == "" {
+			t.Error("hop1 缺窗凭据头（绑定解析形态）")
+		}
+		w.Header().Set(types.HeaderAiteamIdentity, "hb-p/c9/hb-win/executor")
+		w.Header().Set(types.HeaderAiteamIdentitySource, "bound")
+		if miss {
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"error":{"code":"binding_not_found","message":"窗凭据尚无身份绑定"}}`))
+			return
+		}
+		w.Write([]byte(`{"data":{"projects":[]}}`))
+	}))
+}
+
+// TestHookHeartbeatBoundResolve heartbeat 绑定解析命中：显式缺+stdin id→hop1→
+// 心跳文件落绑定四元组（非声明参）+补挂 spawn ident=绑定真身（显式参防 env 倒挂）。
+func TestHookHeartbeatBoundResolve(t *testing.T) {
+	ts := hookEchoServe(t, false)
+	defer ts.Close()
+	dir := filepath.Join(t.TempDir(), "hb")
+	hookInjectStdin(t, `{"session_id":"sess_11111111-2222-4333-8444-555555555555"}`)
+	hookInjectProbe(t, true, nil)
+	calls := hookInjectSpawn(t, nil)
+
+	stdout, _ := runWantCode(t, "heartbeat 绑定解析", 0, func() int {
+		return RunHookGroup([]string{"heartbeat", "--server", ts.URL, "--heartbeat-dir", dir})
+	})
+	if stdout != "" {
+		t.Errorf("stdout = %q，期望零输出", stdout)
+	}
+	m := hookUnmarshalFile(t, filepath.Join(dir, "hb-p_c9_hb-win_executor.json"))
+	if m["project"] != "hb-p" || m["session"] != "hb-win" || m["role"] != "executor" {
+		t.Errorf("心跳文件 = %v，期望绑定真身 hb-p/c9/hb-win/executor", m)
+	}
+	// 哨兵活（probe=true）=零补挂（不顶替纪律）——补挂面与绑定真身显式参锚
+	// 归 TestHookHeartbeatBoundResolveSpawn 专测。
+	if len(*calls) != 0 {
+		t.Errorf("哨兵活时 spawn 被调 %d 次，期望 0（不顶替）", len(*calls))
+	}
+}
+
+// TestHookHeartbeatBoundResolveSpawn heartbeat 绑定解析+哨兵死→补挂带绑定真身。
+func TestHookHeartbeatBoundResolveSpawn(t *testing.T) {
+	ts := hookEchoServe(t, false)
+	defer ts.Close()
+	dir := filepath.Join(t.TempDir(), "hb")
+	hookInjectStdin(t, `{"session_id":"sess_11111111-2222-4333-8444-555555555555"}`)
+	hookInjectProbe(t, false, nil) // 无活哨兵→补挂
+	calls := hookInjectSpawn(t, nil)
+
+	runWantCode(t, "heartbeat 绑定解析+补挂", 0, func() int {
+		return RunHookGroup([]string{"heartbeat", "--server", ts.URL, "--heartbeat-dir", dir})
+	})
+	if len(*calls) != 1 {
+		t.Fatalf("spawn = %d 次，期望 1", len(*calls))
+	}
+	got := (*calls)[0].ident
+	if got.Project != "hb-p" || got.Session != "hb-win" || got.Role != "executor" {
+		t.Errorf("补挂 ident = %v，期望绑定真身（显式参防 env 继承倒挂）", got)
+	}
+}
+
+// TestHookHeartbeatBoundMissDegrades 绑定未命中降级：404 binding_not_found→
+// stderr 诊断+退 0（观测层恒 0）+零心跳文件。
+func TestHookHeartbeatBoundMissDegrades(t *testing.T) {
+	ts := hookEchoServe(t, true)
+	defer ts.Close()
+	dir := filepath.Join(t.TempDir(), "hb")
+	hookInjectStdin(t, `{"session_id":"sess_11111111-2222-4333-8444-555555555555"}`)
+	hookInjectProbe(t, true, nil)
+	hookInjectSpawn(t, nil)
+
+	var code int
+	_, stderr := runWantCode(t, "heartbeat 未命中降级", 0, func() int {
+		code = RunHookGroup([]string{"heartbeat", "--server", ts.URL, "--heartbeat-dir", dir})
+		return code
+	})
+	if code != 0 {
+		t.Fatalf("未命中 = %d，期望降级 0", code)
+	}
+	if !strings.Contains(stderr, "binding") {
+		t.Errorf("stderr 缺绑定诊断: %q", stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "hb-p_c9_hb-win_executor.json")); !os.IsNotExist(err) {
+		t.Errorf("未命中竟落心跳文件，期望零落（err=%v）", err)
+	}
+}
+
+// TestHookHeartbeatMissingAllUsageError 显式缺+零 stdin=用法错退 2（现状零破坏锚）。
+func TestHookHeartbeatMissingAllUsageError(t *testing.T) {
+	hookInjectStdin(t, "")
+	hookInjectProbe(t, true, nil)
+	hookInjectSpawn(t, nil)
+	runWantCode(t, "heartbeat 双缺退 2", 2, func() int {
+		return RunHookGroup([]string{"heartbeat", "--server", "http://127.0.0.1:1"})
+	})
+}
+
+// TestHookActionBoundResolve action 绑定解析命中：显式缺+stdin id→事件行四字段=
+// 绑定真身（meta 标注面）。
+func TestHookActionBoundResolve(t *testing.T) {
+	ts := hookEchoServe(t, false)
+	defer ts.Close()
+	eventsDir := filepath.Join(t.TempDir(), "ev")
+	hookInjectStdin(t, `{"session_id":"sess_11111111-2222-4333-8444-555555555555","tool_name":"Bash","tool_input":{"command":"echo hi"}}`)
+
+	runWantCode(t, "action 绑定解析", 0, func() int {
+		return RunHookGroup([]string{"action", "--server", ts.URL, "--events-dir", eventsDir})
+	})
+	data, err := os.ReadFile(filepath.Join(eventsDir, "events.jsonl"))
+	if err != nil {
+		t.Fatalf("events.jsonl 缺失: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatalf("事件行非 JSON: %v", err)
+	}
+	if m["project"] != "hb-p" || m["session"] != "hb-win" || m["role"] != "executor" {
+		t.Errorf("事件行 = %v，期望绑定真身四字段", m)
+	}
 }

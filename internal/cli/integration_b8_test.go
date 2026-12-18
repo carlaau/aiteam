@@ -106,6 +106,8 @@ func seedB8Domain(t *testing.T, dbPath string) {
 	if _, _, err := st.RegisterRole(projID, colID, b8IntRole, "", types.NowUTC()); err != nil {
 		t.Fatalf("seed 预登记 %s 格失败: %v", b8IntRole, err)
 	}
+	// M-58 双闸适配：controller 格+窗名白名单广谱（helper 在 register_test.go）。
+	registerDefaultWindows(t, st, projID, colID)
 }
 
 // b8IntEnv 集成用例子进程环境：AITEAM_SERVER（CLI 查找链 env 级）+ AITEAM_* 身份

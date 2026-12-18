@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"fmt"
+
 	"context"
 	"io"
 	"net/http"
@@ -42,6 +44,14 @@ const (
 // 面零破坏（AC9.4 语义不变）。
 func startRegTestServer(t *testing.T, extraProjects ...string) string {
 	t.Helper()
+	addr, _ := startRegTestServerST(t, extraProjects...)
+	return addr
+}
+
+// startRegTestServerST startRegTestServer 的 store 句柄变体（M-58 窗名白名单
+// 适配面——集成域需对新栏目补广谱登记时取 st 直插）。
+func startRegTestServerST(t *testing.T, extraProjects ...string) (string, *store.Store) {
+	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "reg-test.db"))
 	if err != nil {
 		t.Fatalf("打开临时 store 失败: %v", err)
@@ -73,12 +83,42 @@ func startRegTestServer(t *testing.T, extraProjects ...string) string {
 		if _, _, err := st.RegisterRole(projID, colID, "executor", "", types.NowUTC()); err != nil {
 			t.Fatalf("seed 预登记 executor 格失败: %v", err)
 		}
+		// M-58 双闸适配（task-session-register）：controller 格（缝收敛后非空栏
+		// 照判存）+窗名白名单广谱。
+		registerDefaultWindows(t, st, projID, colID)
 	}
+
 	seedDomain(regAuthProject, "引导项目", "引导栏目")
 	for _, p := range extraProjects {
 		seedDomain(p, p+"夹具", p+" 同名栏目")
 	}
-	return ts.URL
+	return ts.URL, st
+}
+
+// registerDefaultWindows M-58 夹具广谱（task-session-register；server 包
+// registerDefaultRoles 同款「已登记世界」哲学）：controller 格（空栏缝收敛后
+// 非空栏 controller 照判存）+窗名白名单广谱——cli 集成域身份四头入场券窗名逐一
+// 预登记，每窗名独立占位 role（executor_wN 合法形态）避开一格一人闸〔同 role
+// 至多一窗名〕。故意未登记用例（executor-x-sess@executor_x 等）不在此清单。
+func registerDefaultWindows(t *testing.T, st *store.Store, projID, colID int64) {
+	t.Helper()
+	ts := types.NowUTC()
+	if _, _, err := st.RegisterRole(projID, colID, "controller", "", ts); err != nil {
+		t.Fatalf("预登记 controller 格失败: %v", err)
+	}
+	windows := []string{
+		"cli-test-session", "e2e-panel", "e2e-s", "mcp-e2e", "mcp-ev", "mcp-ev2",
+		"executor-A", "executor-A-sess", "executor-B", "executor-C", "executor-D", "executor-E",
+		"executor-sess", "new-executor-sess",
+		"controller-A", "controller-B", "watch-sess", "s-a",
+		"b6-restart-i1", "b6-zero-touch-probe", "seed-i1", "hook-i1", "manual-i1", "hook-s1", "s1", "s2",
+		"it-probe",
+	}
+	for i, w := range windows {
+		if _, _, err := st.RegisterRole(projID, colID, fmt.Sprintf("executor_w%d", i), w, ts); err != nil {
+			t.Fatalf("预登记窗名夹具 %s 失败: %v", w, err)
+		}
+	}
 }
 
 // regIdentityArgs 身份四参 flag 值（全局身份，凡带会话语义的命令必填——§4.1）。

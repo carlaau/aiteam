@@ -14,6 +14,7 @@ import (
 
 	"aiteam/internal/client"
 	"aiteam/internal/mirror"
+	"aiteam/internal/store"
 )
 
 // 消息域全链集成验收（B2-8，纯测试收口零实现代码）：in-process serve+临时库
@@ -62,7 +63,7 @@ func integRegisterProject(t *testing.T, addr, code, name string) {
 // =身份 --project 一参两用，全新项目下无已登记栏目可挂身份四头（心跳中间件
 // 存在性短路 404），首栏目登记命令面不可达；集成动线据此把栏目登记在引导项目
 // 下（TestColumnFamily 同款口径），收发域同样锚定引导项目。
-func integRegisterColumn(t *testing.T, addr, code string) {
+func integRegisterColumn(t *testing.T, addr, code string, st *store.Store) {
 	t.Helper()
 	runWantCode(t, "column register "+code, 0, func() int {
 		return runColumnRegister(context.Background(),
@@ -76,6 +77,24 @@ func integRegisterColumn(t *testing.T, addr, code string) {
 		return runRoleRegister(context.Background(),
 			integArgs(regAuthProject, code, regAuthSession, "executor"), addr)
 	})
+	// M-58 缝收敛适配：controller 格登记（新栏目非空后 controller 身份声明照
+	// 判存——空栏缝仅在双空栏放行）。
+	runWantCode(t, "role register controller@"+code, 0, func() int {
+		return runRoleRegister(context.Background(),
+			integArgs(regAuthProject, code, regAuthSession, "controller"), addr)
+	})
+	// M-58 窗名白名单适配：新栏目广谱预登记（controller 格+窗名白名单全集
+	// store 直插——helper 在 register_test.go；CLI 逐窗登记模式在新栏目多窗名
+	// 用例面不经济，helper 一次覆盖）。
+	var newProjID, newColID int64
+	if err := st.DB.QueryRow(`SELECT id FROM projects WHERE code = ?`, regAuthProject).Scan(&newProjID); err != nil {
+		t.Fatalf("查询引导项目 id 失败: %v", err)
+	}
+	if err := st.DB.QueryRow(`SELECT id FROM columns WHERE project_id = ? AND code = ?`,
+		newProjID, code).Scan(&newColID); err != nil {
+		t.Fatalf("查询新栏目 id 失败: %v", err)
+	}
+	registerDefaultWindows(t, st, newProjID, newColID)
 }
 
 // integHistory 以任意身份域 GET #13 历史查询（send_test.go historyProbe 的跨域
@@ -121,14 +140,14 @@ func assertContains(t *testing.T, stage, s string, wants ...string) {
 // 指明 column_not_found（AC2.2 命令面端到端），服务端拒绝零触碰镜像（§8.3 时序
 // 在集成面复锁）。
 func TestIntegrationRegisterThenDeliver(t *testing.T) {
-	addr := startRegTestServer(t)
+	addr, st := startRegTestServerST(t)
 	root := t.TempDir()
 	ctx := context.Background()
 	const newCol = "c9"
 
 	// ① 登记环：新项目 proj-it（身份挂引导域）+引导项目下新栏目 c9。
 	integRegisterProject(t, addr, "proj-it", "集成项目")
-	integRegisterColumn(t, addr, newCol)
+	integRegisterColumn(t, addr, newCol, st)
 
 	// ② AC2.1 定向收发：controller-A 在 c9 direct send → executor-B 同栏目 poll
 	//    拉到。c9 登记时位点预置=当时 MAX(seq)=0（InitColumnPositions），故 poll
@@ -167,13 +186,13 @@ func TestIntegrationRegisterThenDeliver(t *testing.T) {
 // column_archived 的独立验证必须在项目归档前完成，故先栏目后项目——项目归档
 // 环节用的栏目 c1 未归档，命中 project_archived 恰好验证连坐口径本身。
 func TestIntegrationArchivedRejectHistoryKept(t *testing.T) {
-	addr := startRegTestServer(t)
+	addr, st := startRegTestServerST(t)
 	root := t.TempDir()
 	ctx := context.Background()
 	const doomedCol = "c8"
 
 	// 前置：登记第二栏目 c8 并种一条消息（历史保留的验证样本）；c1 保持零操作。
-	integRegisterColumn(t, addr, doomedCol)
+	integRegisterColumn(t, addr, doomedCol, st)
 	seedBody := "注销前落库的历史消息"
 	stdout, _ := runWantCode(t, "c8 种消息", 0, func() int {
 		return runSend(ctx, append(integArgs(regAuthProject, doomedCol, "controller-A", "controller"),
@@ -277,9 +296,12 @@ func TestIntegrationConcurrentSendTwenty(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				roles := []string{"executor", "executor_reviewer", "executor_tester"} // role 不枚举硬校验（§3.2 表 3 注）
+				// M-58 窗名白名单适配：并发身份改已登记窗名池（原动态 worker 窗名
+				// 在一格一人白名单制下须逐窗登记——并发语义不依赖窗名多样性）。
+				wins := []string{"executor-sess", "executor-A", "executor-B", "executor-C", "executor-D", "executor-E"}
 				codes[i] = runSend(ctx,
 					append(integArgs(regAuthProject, regAuthColumn,
-						fmt.Sprintf("it-r%d-worker-%02d", round, i), roles[i%len(roles)]),
+						wins[i%len(wins)], roles[i%len(roles)]),
 						"--to-role", "executor_duty", // 无主格子：agent_conflict 拦截适配（见函数头注）
 						"--body", fmt.Sprintf("并发轮 %d 条目 %02d", round, i),
 						"--mirror-root", root), addr)
@@ -390,7 +412,7 @@ func TestIntegrationBlockReceiptFullChain(t *testing.T) {
 	stdout, _ = runWantCode(t, "ack --receipt", 0, func() int {
 		return runAck(ctx, append(executor, "--receipt", strconv.FormatInt(seq, 10)), addr)
 	})
-	if want := fmt.Sprintf("OK position=%d receipts=[%d]\n", seq, seq); stdout != want {
+	if want := fmt.Sprintf("OK position=%d receipts=[%d]\n", seq, seq); stripIdentityEcho(stdout) != want {
 		t.Errorf("ack --receipt 输出 = %q，期望 %q", stdout, want)
 	}
 
@@ -445,7 +467,7 @@ func TestIntegrationRecoverySurfaceWarmup(t *testing.T) {
 	stdout, _ := runWantCode(t, "一键 ack", 0, func() int {
 		return runAck(ctx, executor, addr)
 	})
-	if want := fmt.Sprintf("OK position=%d\n", seqN); stdout != want {
+	if want := fmt.Sprintf("OK position=%d\n", seqN); stripIdentityEcho(stdout) != want {
 		t.Errorf("一键 ack 输出 = %q，期望 %q（信箱位点=executor 最大可见）", stdout, want)
 	}
 
@@ -453,7 +475,7 @@ func TestIntegrationRecoverySurfaceWarmup(t *testing.T) {
 	stdout, _ = runWantCode(t, "ack 后 poll", 0, func() int {
 		return runPoll(ctx, executor, addr)
 	})
-	if want := fmt.Sprintf("# pending=0 mailbox_pos=%d dialog_pos=0\n", seqN); stdout != want {
+	if want := fmt.Sprintf("# pending=0 mailbox_pos=%d dialog_pos=0\n", seqN); stripIdentityEcho(stdout) != want {
 		t.Errorf("恢复面 poll = %q，期望 %q（位点推进后待消费清零）", stdout, want)
 	}
 

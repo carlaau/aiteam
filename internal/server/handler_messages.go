@@ -551,6 +551,19 @@ func (s *Server) handleMessageHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// M-61 4/6 观测面（Phase B T4）：调用者会话 id 解析（身份四头→sessions 行主键
+	// ——related_to_me/acked 判定源）。声明身份经心跳链必已注册（M-58 闸保证），
+	// 查无=0（观测面降级两列恒零，不阻塞主查询）；看板匿名读（无四头）同 0。
+	if sessName := strings.TrimSpace(r.Header.Get(types.HeaderAiteamSession)); sessName != "" {
+		if ref, err := s.st.GetProjectColumnForSession(
+			strings.TrimSpace(r.Header.Get(types.HeaderAiteamProject)),
+			strings.TrimSpace(r.Header.Get(types.HeaderAiteamColumn))); err == nil {
+			if se, err := s.st.GetSessionByName(ref.ProjectID, ref.ColumnID, sessName); err == nil {
+				f.CallerSessionID = se.ID
+			}
+		}
+	}
+
 	msgs, err := s.st.QueryHistory(f)
 	if err != nil {
 		// ErrInvalidOrder→400（store 数据面兜底，上方已拦主责场景）。

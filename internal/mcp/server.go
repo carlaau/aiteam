@@ -109,10 +109,34 @@ type toolsListResult struct {
 }
 
 // toolCallParams tools/call 参数面：arguments 缺省按空参数表处理（JSON-RPC
-// params 可省；四工具全部参数均有缺省语义或本地校验兜底）。
+// params 可省；四工具全部参数均有缺省语义或本地校验兜底）。_meta=宿主→server
+// 方向的每请求窗凭据通道（M-60 Phase A，task-m60-bindings T3——宿主 mcpRequestMeta
+// 恒下发 session_id+runtime_scope，审查 P0-1 实锤；畸形 _meta 不拒请求：解析
+// 失败按无 _meta 处理，身份解析链落后续态）。
 type toolCallParams struct {
-	Name      string         `json:"name"`
-	Arguments map[string]any `json:"arguments"`
+	Name      string          `json:"name"`
+	Arguments map[string]any  `json:"arguments"`
+	Meta      json.RawMessage `json:"_meta"`
+}
+
+// callMeta _meta 窗凭据解析产物（task-m60-bindings T3）：SessionID=宿主会话 id
+// （主会话 sess_<uuid> 41 位/子代理 sess_subagent 前缀 56 位——形态校验在消费侧
+// store.ValidateHostSessionID）；RuntimeScope=main|subagent（写入权双闸②辅助
+// 判别，审查 P1-2）。
+type callMeta struct {
+	SessionID    string `json:"session_id"`
+	RuntimeScope string `json:"runtime_scope"`
+}
+
+// ctxKeyCallMeta _meta 注入键（私有类型防跨包碰撞）——handleToolsCall 解析后经
+// ctx 传给 handler：逐调用无状态（workspace 共享进程多窗安全，审查 P2-2），
+// ToolHandler 签名零变。
+type ctxKeyCallMeta struct{}
+
+// callMetaFromCtx 取本调用 _meta 窗凭据；未注入（直调 handler 的单测等）返回零值。
+func callMetaFromCtx(ctx context.Context) callMeta {
+	m, _ := ctx.Value(ctxKeyCallMeta{}).(callMeta)
+	return m
 }
 
 // toolCallResult tools/call 响应（§协议规范 4）：content 恒恰一个 text 段；
@@ -330,6 +354,14 @@ func (s *Server) handleToolsCall(ctx context.Context, out io.Writer, req *jsonrp
 		s.writeError(out, req.ID, codeInvalidParams, "invalid params: 未知工具 "+p.Name)
 		return
 	}
+	// _meta 窗凭据注入（M-60 T3）：解析失败（畸形 _meta）按无 _meta 处理——身份
+	// 解析链落后续态，不因元数据畸形拒业务请求。
+	var meta callMeta
+	if len(p.Meta) > 0 {
+		_ = json.Unmarshal(p.Meta, &meta) // 畸形→零值=无窗凭据
+	}
+	meta.SessionID = strings.TrimSpace(meta.SessionID)
+	ctx = context.WithValue(ctx, ctxKeyCallMeta{}, meta)
 	args := p.Arguments
 	if args == nil {
 		args = map[string]any{}

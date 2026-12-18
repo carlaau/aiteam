@@ -68,6 +68,10 @@ func seedResAPIFixtures(t *testing.T, st *store.Store) resAPIFixtures {
 	fx.projB = insert(`INSERT INTO projects (code, name, status, created_at, updated_at) VALUES ('proj-b', '项目B', 'active', ?, ?)`, ts, ts)
 	fx.colA05 = insert(`INSERT INTO columns (project_id, code, name, created_at, updated_at) VALUES (?, '05', 'A05', ?, ?)`, fx.projA, ts, ts)
 	fx.colB05 = insert(`INSERT INTO columns (project_id, code, name, created_at, updated_at) VALUES (?, '05', 'B05', ?, ?)`, fx.projB, ts, ts)
+	// M-58 适配：本域手插夹具统一预登记（role 两格+广谱窗名）——controller-a 等
+	// 身份声明与跨项目 proj-b/05 隐式注册用例走闸放行。
+	registerDefaultRoles(t, st, fx.projA, fx.colA05, ts)
+	registerDefaultRoles(t, st, fx.projB, fx.colB05, ts)
 	fx.sessA = insert(`INSERT INTO sessions (project_id, column_id, name, role, last_seen_at, created_at) VALUES (?, ?, 'controller-a', 'controller', ?, ?)`, fx.projA, fx.colA05, ts, ts)
 	return fx
 }

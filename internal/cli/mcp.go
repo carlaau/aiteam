@@ -28,7 +28,7 @@ func RunMCP(args []string) int {
 // in/out/diag 注入供端到端测试——真实运行传 os 三件）。
 func runMCP(ctx context.Context, args []string, serverOverride string, in io.Reader, out, diag io.Writer) int {
 	fs := newFlagSet("aiteam mcp",
-		"用法: aiteam mcp "+identityUsage+" [--server <地址>] [--token <令牌>] [--events-file <events.jsonl 路径>]（身份四参=工具调用的缺省身份；面板观测工具恒启动身份）")
+		"用法: aiteam mcp ["+identityUsage+"] [--server <地址>] [--token <令牌>] [--events-file <events.jsonl 路径>]（身份四参可选=启动默认身份：齐备时面板工具与推送可用、四工具零参调用走启动默认；缺省=裸形态，四工具走 _meta 窗凭据绑定解析或显式传〔M-60〕，面板工具与推送降级教学句）")
 	var id identityFlags
 	var eventsFile string
 	registerCommonFlags(fs, &id)
@@ -37,10 +37,9 @@ func runMCP(ctx context.Context, args []string, serverOverride string, in io.Rea
 	if proceed, exit := parseFlags(fs, args); !proceed {
 		return exit
 	}
-	ident, err := validateIdentity(id)
-	if err != nil {
-		return fail(err)
-	}
+	// M-60 T3：四参可选——清洗不校验（残缺=裸形态无启动默认，面板与推送降级、
+	// 四工具走 _meta 绑定解析/显式传）；其余命令恒 validateIdentity 必填不变。
+	ident := cleanIdentity(id)
 	c, err := buildClient(id, ident, serverOverride)
 	if err != nil {
 		return fail(err)
@@ -52,9 +51,13 @@ func runMCP(ctx context.Context, args []string, serverOverride string, in io.Rea
 	deps := &mcp.ToolDeps{Client: c, Identity: ident, EventsFile: eventsFile}
 	tools := mcp.BuildTools(deps)
 	tools = append(tools, mcp.BuildPanelTools(deps)...) // 四模型工具+三 app-only 面板工具
-	srv := mcp.NewServer(server.Version, tools,
+	opts := []mcp.ServerOption{
 		mcp.WithPanelResource(mcp.PanelResourceDescriptor(), panelHTML),
-		mcp.WithChangePoller(mcp.NewChangePoller(deps)),
-	)
+	}
+	if mcp.IdentityComplete(ident) {
+		// 推送面（订阅轮询）恒启动身份——裸形态降级不装配（订阅请求无身份可带）。
+		opts = append(opts, mcp.WithChangePoller(mcp.NewChangePoller(deps)))
+	}
+	srv := mcp.NewServer(server.Version, tools, opts...)
 	return srv.Serve(ctx, in, out, diag)
 }

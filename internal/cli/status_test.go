@@ -235,7 +235,15 @@ func seedStatusFixtures(t *testing.T, st *store.Store) (block05, block06 int64) 
 		if _, err := st.RegisterResource(pidA, cid05, r.rtype, r.value, "", sessA05, statusNow); err != nil {
 			t.Fatalf("登记资源夹具 %s 失败: %v", r.rtype, err)
 		}
+	} // M-58 双闸适配：身份域 management/c01 预登记（helper 在 register_test.go）。
+	var mgmtID, mgmtColID int64
+	if err := st.DB.QueryRow(`SELECT id FROM projects WHERE code = ?`, "management").Scan(&mgmtID); err == nil {
+		if err := st.DB.QueryRow(`SELECT id FROM columns WHERE project_id = ? AND code = ?`,
+			mgmtID, "c01").Scan(&mgmtColID); err == nil {
+			registerDefaultWindows(t, st, mgmtID, mgmtColID)
+		}
 	}
+
 	return block05, block06
 }
 

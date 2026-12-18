@@ -199,9 +199,12 @@ while IFS= read -r -d '' f; do
   [ "$f" = "$CALIB_FILE" ] && continue           # 校准文件自身（内容即敏感 pattern，不入库）
   rel="${f#"$TARGET"/}"
   is_binary_ext "$rel" && continue               # 二进制后缀不扫
-  case "$rel" in .aiteam/mirror*) continue ;; esac
+  case "$rel" in .aiteam/mirror*|.aiteam/events.jsonl) continue ;; esac
   # mirror 审计=运行态数据面不扫：send 镜像逐字审计消息正文，正文自由文本必带
   # 各类字面（如消息原文引用的盘符），扫描必每轮红——豁免的是数据面非交付面。
+  # events.jsonl 同款（M-58 批补）：hook action 观测运行态（PostToolUse 事件行，
+  # toolInput/toolResponse 自由文本+cwd 字段必带本机路径），.gitignore `.aiteam/*`
+  # 界定不入库——数据面非交付面（M-52 P3③ events 上界候办的相邻口径）。
 
   # ---- 豁免/白名单/强制扫描判定 ----
   partial_exempt=0; skip=0

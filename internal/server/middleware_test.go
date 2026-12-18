@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"fmt"
 
 	"encoding/json"
 
@@ -84,6 +85,33 @@ func registerDefaultRoles(t *testing.T, st *store.Store, projectID, columnID int
 			t.Fatalf("预登记夹具 %s 失败: %v", regRole, err)
 		}
 	}
+	// M-58 窗名白名单广谱夹具（task-session-register：测试模拟「已登记世界」——
+	// 既有用例身份四头入场券窗名逐一预登记；每窗名独立占位 role（executor_wN，
+	// 合法 executor_<标识> 形态）避开一格一人闸〔同 role 至多一窗名〕；占位格对
+	// 格判存/教学句清单断言无碍——教学句均为 Contains 形态）。动态窗名用例
+	// （worker-N 并发族）同样在此逐一登记。
+	windows := []string{
+		"executor-A", "executor-B", "executor-C", "controller-A", "controller-a", "controller-main",
+		"newcomer", "worker-a", "worker-W", "cli-B8", "s-limit", "auditor", "probe-S",
+		"watch-a", "ghost", "watcher-A", "watcher-B", "b-1", "b-2", "reviewer-C", "s-arch", "proxy",
+		"s-02", "s-03", "hook-auto", "s-bad", "controller-C", "probe-sess",
+	}
+	windows = append(windows, workerWindowNames()...)
+	for i, w := range windows {
+		placeholder := fmt.Sprintf("executor_w%d", i)
+		if _, _, err := st.RegisterRole(projectID, columnID, placeholder, w, ts); err != nil {
+			t.Fatalf("预登记窗名夹具 %s 失败: %v", w, err)
+		}
+	}
+}
+
+// workerWindowNames 并发族动态窗名（TestConcurrentSend20 worker-0..19）。
+func workerWindowNames() []string {
+	names := make([]string, 0, 20)
+	for i := range 20 {
+		names = append(names, fmt.Sprintf("worker-%d", i))
+	}
+	return names
 }
 
 // doHeartbeatReq 发起带身份四头的请求；proj/col/sess/role 任一传空串=省略该头

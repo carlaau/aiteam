@@ -292,18 +292,22 @@ keeper 作为无人值守编排器，行为面冻结四条纪律（权威出处�
 ### 机制速览（部署/升级前读三条）
 
 1. **格=预登记资源**（迁移 v6 `role_registry` 表，存量库重开自动补表零手工）：总控=户籍警——`aiteam role register` 预登记合法格后，执行者方可声明（身份四头心跳链）与收信（direct 投递）。声明端/投递端双校验共用判定源（registry∪sessions 双轨）。
-2. **存量迁移=方案 c 双轨（升级零打断）**：存量 sessions **不自动转**预登记；校验按「该 role 在该栏**从未出现过**」判新——sessions 历史行（含存量错名格、已失联死行）幂等放行，registry∪sessions 皆无才 4xx。效果=错名新格不再产生（根治增量）+现役窗平滑过渡。板上遗留错名格治理属候办，不阻塞升级。
-3. **豁免面**：`controller` role 声明豁免校验（总线发起位+空库 bootstrap 死锁规避）；role register/list 端点完全豁免心跳链（登记自举——CLI 身份四参复用表达目标格，`--role` 即登记目标）。
+2. **窗=预注册白名单制（v0.5.3 M-58 一格一人，会话行级贯穿）**：`--session <窗名>` 绑定窗后，声明端窗名判存（registry.session∪sessions.name 同坐标双轨）未命中→404 `session_not_registered`+register --session 教学句——**非登记声明零建行**（role 放行→新 session 名 upsert 零拦截的污染面根治：跨项目误建行/对家 18 栏 -/_ 双窗名行同根因）。一格一人闸：同 role 已绑窗名时第二窗名登记→409 `session_window_taken`+现有窗名提示（换名=先撤旧窗名登记再绑新名）；role 格预登记（不带 --session）不受闸。空值 session 行（role 格）不参与窗名白名单，仅参与格判存。
+3. **存量迁移=方案 c 双轨（升级零打断）**：存量 sessions **不自动转**预登记；校验按「该 role/窗名在该栏**从未出现过**」判新——sessions 历史行（含存量错名格、已失联死行）幂等放行（格白名单+窗白名单双轨），registry∪sessions 皆无才 4xx。效果=错名新格/新窗不再产生（根治增量）+**升级时全部现役窗零打断**。板上遗留错名格治理属候办，不阻塞升级。
+4. **豁免面（M-58 空栏缝制收敛）**：`controller` 声明豁免**仅空栏**（registry∪sessions 双空的栏=总控上桌首建 bootstrap 缝，缝后自然闭合）——非空栏 controller 照判存（格+窗名双闸，「全部不能创建」对 controller 同生效）；role register/list 端点完全豁免心跳链（登记自举——CLI 身份四参复用表达目标格，`--role` 即登记目标）。幂等补绑：role 格先登记（无窗）后 `--session` 补绑放行（空→非空信息增量），换绑（非空→非空）不放行。
 
 ### 登记运维动线（总控视角）
 
 ```bash
-# 预登记执行者格（幂等：重复登记回显 already registered 零写）
+# 预登记执行者格+绑定窗（一格一人：同 role 至多一窗名；幂等重放回显 already registered；
+# role 格先登记后 --session 补绑同语义）
 aiteam role register --project proj-a --column 05 --session executor_D --role executor_D
 
 # 观测该栏登记清单（registry 面；sessions 存量格经 status/session list 对照）
 aiteam role list --project proj-a --column 05
 ```
+
+**空栏 bootstrap 动线（总控上桌）**：全新栏 registry∪sessions 双空时总控 controller 声明走空栏缝放行（首建无需预登记）；缝后（任一登记/会话行落库）controller 与执行者同受双闸——总控自身窗名也须 `role register --role controller --session <总控窗名>` 预注册。
 
 ### 错名拒绝面与逃生门
 
@@ -317,5 +321,56 @@ aiteam role list --project proj-a --column 05
 |---|---|
 | 升级后现役窗突然被拒 | 双轨判定应放行存量格——若被拒核该 role 在 sessions 有无历史行（`session list`）；无历史行=它本就是新格，走 role register 正路 |
 | role register 被拒 invalid_role | 形态闸三形态外（与心跳中间件同一规约：controller/executor/executor_<标识>）——改合法形态再登记 |
+| 声明被拒 session_not_registered | 窗名未预注册（一格一人白名单制）——总控 `role register --session <窗名> --role <角色>` 补绑；换名动线=先撤旧窗名登记再绑新名（非空→非空换绑不放行） |
+| role register 被拒 session_window_taken | 同 role 已绑他窗名（一格一人）——文案带现有窗名；确要换名=撤旧绑新，第二窗名直接登记不放行 |
 | registry 登记了但仍被拒 | 核登记域与声明/投递域是否同 (project,column)——格域精确不外溢（05 登记的格在 06 仍拒） |
 | MCP aiteam_send 同样被拒 | 正常=双端校验 CLI/MCP 两形态同源生效（走同一 serve handler，零差异）；确认非缺陷 |
+
+## 十四、身份绑定运维（M-60，v0.5.3 起）
+
+### 机制一段
+
+**主轴=服务端绑定表+全通道自动加载**：调用面自动携带窗凭据（宿主会话 id）→serve 绑定表（`session_bindings`，迁移 v7）解析→身份自动加载——AI 零记忆零传参，身份四参从「调用参数」降格为「一次性声明+服务端登记」。触发源三通道：CLI env `ZCODE_SESSION_ID`（宿主 Bash 注入）、MCP call_tool `_meta.session_id`（宿主每请求下发）、hook stdin session_id（Phase B 接入）；keeper headless/裸终端无窗凭据=显式传恒可用（向后兼容硬闸，现状零破坏）。
+
+### 绑定链与解析序
+
+- **声明即绑定**：首次调用显式传身份四参+请求携带窗凭据→serve 绑定落表→此后该窗全通道自动。窗关重开=新窗 id→重声明一次即重绑（贴窗文本本就含四参，零新增动作）。
+- **解析链恒序**：显式四参 > 窗凭据绑定（命中回填/未命中 `404 binding_not_found`+教学句，不回落默认值）> 硬错（MCP `-32602`/CLI 退 2 教学句）。
+- **最近绑定 wins+回显机械闸**：同窗 id 重绑=行覆盖（自愈闭环）；每次成功调用结果尾行/响应头 `identity=<项目>/<栏目>/<会话>/<角色> (bound|declared)` 回显所用身份——回显不对即显式传纠正一次=重绑。
+
+### 写入权双闸
+
+- ①id 形态：`sess_<uuid>` 41 位主会话形态；含 `${` 字面量拒（直配形态漏展开防护）；`sess_subagent` 前缀拒落表（子代理仅请求级解析→404 教学句→显式传，子代理纪律本就显式传零新增负担）。②`runtime_scope=main`。
+- 双闸=拒写不拒解析：形态不合的凭据头照发请求级解析（恒未命中），只拒绝落表。
+
+### 表运维
+
+- 直查：`sqlite3 <库文件> "SELECT * FROM session_bindings"`（host_session_id 主键一行一窗；bound_at/last_used_at 观测活跃度）。
+- **清理策略（30 天定案，task-cleanup-s6s7 T1 落地）**：serve 启动时顺手 prune `last_used_at` 早于 30 天的死窗残留行（零自动运行中开销；重开窗=新 id 重声明即重绑自愈，旧行无复活路径——清理零语义损失；阈值常量可调 store/session_bindings.go bindingPruneAgeDays）。
+- 存量库升级：迁移 v7 自动补表（v0.5.2 现役库重开即得，零手工）；禁手工建表（迁移链单一权威）。
+
+### 退役清单（自动加载已取代面）
+
+- **单份默认身份挂载参数**（`aiteam mcp --project …` 四参/插件 manifest mcpServers 身份参数）：自动加载正路取代之——manifest 四参清除与 userConfig 四项退役随 Phase B 同批（过渡期 manifest 仍挂=面板工具照常，`aiteam mcp` 裸形态已合法）。
+- **env 旧 AITEAM_* 导出**（progress git hook 用，init.go 既有）：与新通道并存互不影响（运维册 §十既有说明照旧）。
+
+### 信任边界（诚实记录）
+
+env/`_meta` 可伪造=与现状声明面（身份四头）**同级不升不降**——绑定机制不新增信任假设；serve 收紧（M-50 候裁）时代统一覆盖。
+
+### 常见故障速查（身份绑定面增补）
+
+| 症状 | 判定与处置 |
+|---|---|
+| CLI 退 2「缺少身份四参…且 env ZCODE_SESSION_ID 未设置」 | 无窗凭据环境（keeper/裸终端/SSH 直跑）——显式传四参，或首次显式传成功一次即服务端绑定（下窗重开自动） |
+| CLI/MCP 收 `404 binding_not_found` | 该窗 id 未绑定（新窗首次裸跑）——显式传一次即绑；或核绑定表 `SELECT * FROM session_bindings` 是否含本窗 id |
+| 回显 `identity=…` 不是预期身份 | 同窗 id 被重绑（接替顶岗=新身份声明覆盖，设计内）——本窗显式传一次即重绑纠正 |
+| env 是 `${ZCODE_SESSION_ID}` 字面量 | 直配形态漏展开防护被拦（退 2 教学句）——检查宿主 env 注入配置，勿在配置文件里写占位符字面量 |
+| 子代理调用被拒 | `sess_subagent` 前缀拒落表（仅请求级解析）——子代理纪律本就显式传四参，显式传可用 |
+
+### 身份绑定节增补（Phase B：hook 通道与插件 hooks）
+
+- **hook 通道（v0.5.3 Phase B）**：`aiteam hook heartbeat/action` 显式身份四参优先（现状零破坏）；显式缺→stdin `session_id` 凭据头-only→serve 绑定解析回显契约双头取身份（与 CLI env/MCP `_meta` 同一 hop1 形态）。未命中/解析失败=stderr 诊断+降级 exit 0（观测层恒 0 惯例）；stdin 无 id=用法错退 2（现状口径）。**覆盖面=主窗 only**（T0 实证：子代理不触发 PostToolUse hook——子代理身份走显式传，纪律本就如此）。
+- **插件 hooks（M-59 ③随 Phase B 落地）**：装插件即带 `hooks/hooks.json`（Stop 心跳+PostToolUse 动作观测，wrapper 单文件跨平台调 `aiteam hook`）+wrapper 二进制探测链 AITEAM_BIN→~/.aiteam/aiteam(.exe)→PATH；无 aiteam 静默 exit 0 恒不阻塞宿主。**身份=绑定解析自动（用户零手编）**。生效语义=宿主启动时快照 hooks 配置——**装插件/改 hook 配置后须重启会话生效**（T0 实证配置不热加载）。
+- **单份默认身份退役（v0.5.3 Phase B 落地）**：插件 manifest mcpServers 身份四参已清除（裸 `aiteam mcp` 正路——绑定解析自动加载）；userConfig 四项（project/column/session/role）已删。**已装旧版插件升级动线=更新插件后删四项配置**（残留无害但冗余）；`aiteam_bin`/`serve_url`/`serve_token` 三键保留。
+- **M-58 P2-2 空栏缝并发双建运维条（纯文档，先例口径）**：全新空栏两个总控会话同时声明 controller 可能双建格（registry UNIQUE 冲突一个 409 一个成功——低概率高影响面）。清理动线（手工，库只读红线例外需用户授权）：`sqlite3 <库> "SELECT * FROM role_registry WHERE project_id=? AND column_id=? AND role='controller'"` 核对错建行→`DELETE FROM role_registry WHERE id=<错建行 id>`（不动 sessions/位点）；风险=操作期间声明面短暂无闸，建议停窗操作。先例=2026-12-13 本机已实操一次。

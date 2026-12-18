@@ -520,3 +520,108 @@ func TestQuerySessionTimelineTombstoneMarker(t *testing.T) {
 		t.Errorf("direct 未撤回行 seq=%d Body = %q，期望原文（UNION 两侧正常行零漂移）", directKeptSeq, kept.Body)
 	}
 }
+
+// TestQueryHistoryObservabilityColumns M-61 4/6 观测面（Phase B T4，三列 additive
+// ——boardHistorySelectColumns 尾追加，11 列扫描面 pollVisibleSQL 域零触碰）：
+// ①target_session_name（chat/receipt「发给谁」可读化——LEFT JOIN sessions）
+// ②related_to_me（调用者身份算：target=我 or sender=我）
+// ③acked（seq≤调用者对应域位点——chat/receipt 走 dialog 消费键 chat:session:<id>、
+// direct/bus 走 mailbox 消费键 role；自发（sender=我）不适用恒 0——poll 谓词本
+// 排除自发，防误导性「已消费」）。callerID=0（未带身份）→related/acked 恒 0。
+func TestQueryHistoryObservabilityColumns(t *testing.T) {
+	s := openTemp(t)
+	projectID, col05, _ := roleRegFixture(t, s)
+	ts := tsOffset(0)
+	// 会话三方：caller（消费者）、peer（对端）、other（无关者）。
+	mkSess := func(name, role string) int64 {
+		res, err := s.DB.Exec(
+			`INSERT INTO sessions (project_id, column_id, name, role, last_seen_at, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?)`, projectID, col05, name, role, ts, ts)
+		if err != nil {
+			t.Fatalf("插入会话 %s 失败: %v", name, err)
+		}
+		id, _ := res.LastInsertId()
+		return id
+	}
+	callerID := mkSess("caller", "executor")
+	peerID := mkSess("peer", "controller")
+	mkMsg := func(kind string, targetID, senderID int64) int64 {
+		res, err := s.DB.Exec(
+			`INSERT INTO messages (project_id, column_id, kind, target_role, target_session_id, sender_session_id, sender_label, level, body, created_at)
+			 VALUES (?, ?, ?, '', ?, ?, ?, 'normal', 'm', ?)`,
+			projectID, col05, kind, targetID, senderID, "x@05", ts)
+		if err != nil {
+			t.Fatalf("插入消息 kind=%s 失败: %v", kind, err)
+		}
+		id, _ := res.LastInsertId()
+		return id
+	}
+	chatToCaller := mkMsg("chat", callerID, peerID)   // chat 发给 caller
+	chatFromCaller := mkMsg("chat", peerID, callerID) // caller 自发 chat
+	directToOther := mkMsg("direct", 0, peerID)       // direct 与 caller 无关
+	_ = chatFromCaller
+
+	// 位点：mailbox（consumer=executor）推进到 directToOther；dialog（chat:session:<caller>）推进到 chatToCaller。
+	pos := tsOffset(5)
+	if _, err := s.DB.Exec(
+		`INSERT INTO ack_positions (project_id, column_id, consumer, position, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		projectID, col05, "executor", directToOther, pos); err != nil {
+		t.Fatalf("插 mailbox 位点失败: %v", err)
+	}
+	if _, err := s.DB.Exec(
+		`INSERT INTO ack_positions (project_id, column_id, consumer, position, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		projectID, col05, "chat:session:"+fmt.Sprintf("%d", callerID), chatToCaller, pos); err != nil {
+		t.Fatalf("插 dialog 位点失败: %v", err)
+	}
+
+	rows, err := s.QueryHistory(HistoryFilter{ProjectCode: "proj-a", ColumnCode: "05", CallerSessionID: callerID})
+	if err != nil {
+		t.Fatalf("QueryHistory 失败: %v", err)
+	}
+	bySeq := map[int64]Message{}
+	for _, m := range rows {
+		bySeq[m.Seq] = m
+	}
+
+	// ①target_session_name：chat 行带目标会话名。
+	if got := bySeq[chatToCaller].TargetSessionName; got != "caller" {
+		t.Errorf("chatToCaller target_session_name = %q，期望 caller", got)
+	}
+	if got := bySeq[directToOther].TargetSessionName; got != "" {
+		t.Errorf("direct 行 target_session_name = %q，期望空（弱关联 0）", got)
+	}
+
+	// ②related_to_me 两态：发给 caller 的 chat=1；与 caller 无关的 direct=0。
+	if got := bySeq[chatToCaller].RelatedToMe; !got {
+		t.Error("chatToCaller related_to_me = false，期望 true（target=我）")
+	}
+	if got := bySeq[directToOther].RelatedToMe; got {
+		t.Error("directToOther related_to_me = true，期望 false（与 caller 无关）")
+	}
+
+	// ③acked：dialog 位点后发给我的 chat=已消费；mailbox 位点后无关 direct=已消费
+	// （caller role=executor 位点）；自发 chat 恒不适用（0）。
+	if got := bySeq[chatToCaller].Acked; !got {
+		t.Error("chatToCaller acked = false，期望 true（dialog 位点已越过）")
+	}
+	if got := bySeq[directToOther].Acked; !got {
+		t.Error("directToOther acked = false，期望 true（mailbox 位点已越过）")
+	}
+	if got := bySeq[chatFromCaller].Acked; got {
+		t.Error("chatFromCaller（自发）acked = true，期望恒 0（自发不适用防误导）")
+	}
+
+	// callerID=0（未带身份）：related/acked 恒 0，target_session_name 照常。
+	rows0, err := s.QueryHistory(HistoryFilter{ProjectCode: "proj-a", ColumnCode: "05"})
+	if err != nil {
+		t.Fatalf("QueryHistory(caller=0) 失败: %v", err)
+	}
+	for _, m := range rows0 {
+		if m.RelatedToMe || m.Acked {
+			t.Errorf("caller=0 行 seq=%d related/acked 未恒 0（%v/%v）", m.Seq, m.RelatedToMe, m.Acked)
+		}
+		if m.Seq == chatToCaller && m.TargetSessionName != "caller" {
+			t.Errorf("caller=0 target_session_name 仍须命中，got %q", m.TargetSessionName)
+		}
+	}
+}

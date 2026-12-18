@@ -112,7 +112,9 @@ func runSend(ctx context.Context, args []string, serverOverride string) int {
 
 	// ① 本地校验全部前置（§4.1「CLI 本地校验缺漏=退出 2 不发请求」）：
 	//    身份四参 → 目标三选一 → level 白名单 → body 读取与非空/上限。
-	ident, err := validateIdentity(id)
+	//    M-60 T5：env 窗凭据通道三态解析（显式齐全=现状/env 全缺=绑定解析态/
+	//    双缺或部分显式=退 2 教学句，口径见 identity_env.go）。
+	ident, hostID, err := resolveIdentityEnv(id)
 	if err != nil {
 		return fail(err)
 	}
@@ -145,6 +147,12 @@ func runSend(ctx context.Context, args []string, serverOverride string) int {
 	//    --mirror-root 时）与 buildClient 配置链（坏 cli.json 退 2）两段本地
 	//    失败位于 dry-run 出口之后，预览不预演——预览不依赖服务配置链，裁量
 	//    合理但两段不预演面如实登记）。
+	// M-60 T5：--dry-run 与 env 绑定解析态不兼容——dry-run 零网络红线（不发任何
+	// 请求）与两跳 hop1（解析绑定身份必发一次读请求）冲突，本地退 2 教学句指路
+	// 显式传（显式态 dry-run 现状逐字节不变）。
+	if dryRun && hostID != "" {
+		return fail(fmt.Errorf("%w: --dry-run 预览与 %s env 自动加载不兼容（预览需解析绑定身份须发一次读请求，违 dry-run 零网络语义）——请显式传身份四参后重试", ErrUsage, envHostSession))
+	}
 	if dryRun {
 		// bus 误用提示裁量（b4 开工令留痕）：dry-run 同样走本地解析，非
 		// controller 发 bus 命中同一判定——保持与实发一致的提示输出（预览
@@ -196,6 +204,23 @@ func runSend(ctx context.Context, args []string, serverOverride string) int {
 	c, err := buildClient(id, ident, serverOverride)
 	if err != nil {
 		return fail(err)
+	}
+	// M-60 env 绑定解析态两跳：hop1 取绑定真身，hop2 纯显式发业务请求（sender
+	// 记账=绑定真身，M-61 根治面）。
+	identSource := "declared"
+	if hostID != "" {
+		if identComplete(ident) {
+			// 显式态：声明绑定面单跳（凭据头随显式四头——serve 声明态成功后绑定）。
+			c.HostSession = hostID
+		} else {
+			// env 绑定解析态两跳：hop1 取绑定真身，hop2 纯显式零凭据头。
+			ident, err = applyEnvBoundIdentity(ctx, c, hostID)
+			if err != nil {
+				return fail(err)
+			}
+			c.Identity = ident
+			identSource = "bound"
+		}
 	}
 
 	// ②′ bus 误用提示（b2-T4/R3，M-34①，b2-spec §二.R3 原文逐字；位置=buildClient
@@ -308,6 +333,7 @@ func runSend(ctx context.Context, args []string, serverOverride string) int {
 	} else {
 		fmt.Fprintf(os.Stdout, "OK seq=%d time=%s\n", resp.Seq, resp.CreatedAt)
 		fmt.Fprintln(os.Stdout, resolved.summaryLine())
+		fmt.Fprintln(os.Stdout, identityEchoSuffix(ident, identSource)) // M-60 T6 回显行（人类形态）
 	}
 	return 0
 }

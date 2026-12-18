@@ -180,13 +180,28 @@ func runStatus(ctx context.Context, args []string, serverOverride string) int {
 	if all && !global {
 		return fail(fmt.Errorf("%w: --all 仅全局模式（--global）合法", ErrUsage))
 	}
-	ident, err := validateIdentity(id)
+	// M-60 T5：env 窗凭据通道三态解析（口径见 identity_env.go）。
+	ident, hostID, err := resolveIdentityEnv(id)
 	if err != nil {
 		return fail(err)
 	}
 	c, err := buildClient(id, ident, serverOverride)
 	if err != nil {
 		return fail(err)
+	}
+	// M-60 env 绑定解析态两跳：hop1 取绑定真身，hop2 纯显式发业务请求。
+	if hostID != "" {
+		if identComplete(ident) {
+			// 显式态：声明绑定面单跳（凭据头随显式四头）。
+			c.HostSession = hostID
+		} else {
+			// env 绑定解析态两跳：hop1 取绑定真身，hop2 纯显式零凭据头。
+			ident, err = applyEnvBoundIdentity(ctx, c, hostID)
+			if err != nil {
+				return fail(err)
+			}
+			c.Identity = ident
+		}
 	}
 	// #17 query 面：--global=mode=overview 全局全量（--all 追加 all=1 扩面参数，
 	// 总控 #20 裁定——消 TODO(B3-7-all) 占位）；缺省=mode=column 单栏目
