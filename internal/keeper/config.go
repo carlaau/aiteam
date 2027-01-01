@@ -529,24 +529,34 @@ func checkCommandTemplate(field, tpl string) []string {
 // 栏目实存（逐唯一项目 GET /api/v1/projects/{code}/columns，以返回栏目清单核每坐标
 // column 成员；同项目多坐标合并为一次查询）。失败返回聚合诊断。httpc 传 nil 用
 // 缺省客户端；测试经 httptest 桩注入 srv.Client()。
+// v0.6.1 服务化批：签名与诊断句原文零变化（前台红线）；服务形态重试窗经
+// validateAgainstServerImpl 的不可达分类消费（servicegate.go，候裁 e）。
 func ValidateAgainstServer(cfg *KeeperConfig, httpc *http.Client) error {
+	_, err := validateAgainstServerImpl(context.Background(), cfg, httpc)
+	return err
+}
+
+// validateAgainstServerImpl ValidateAgainstServer 的内实现（ctx 参数化+网络层不可达
+// 分类——服务形态启动重试窗的唯一重试类判定面）：unreachable=true=请求未获 HTTP
+// 应答（连接拒绝/DNS/超时）；false=HTTP 层明确应答或本地构造失败（配置错类）。
+// 诊断句原文与前台单次语义逐字节不变（ValidateAgainstServer 薄壳保签名）。
+func validateAgainstServerImpl(ctx context.Context, cfg *KeeperConfig, httpc *http.Client) (unreachable bool, err error) {
 	if cfg == nil {
-		return (&diagList{}).errf("配置为空（cfg=nil）")
+		return false, (&diagList{}).errf("配置为空（cfg=nil）")
 	}
 	if httpc == nil {
 		httpc = newKeeperHTTPClient()
 	}
-	ctx := context.Background()
 	base := strings.TrimSuffix(cfg.Server, "/")
 
 	// ⑦ 探活。
 	resp, err := doRequest(ctx, httpc, cfg.Token, http.MethodGet, base+"/api/v1/ping")
 	if err != nil {
-		return (&diagList{}).errf("server: 服务端探活失败: %v（server=%s）", err, cfg.Server)
+		return true, (&diagList{}).errf("server: 服务端探活失败: %v（server=%s）", err, cfg.Server)
 	}
 	body := readBodyCapped(resp)
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return (&diagList{}).errf("server: 服务端探活失败（HTTP %d，server=%s）: %s",
+		return false, (&diagList{}).errf("server: 服务端探活失败（HTTP %d，server=%s）: %s",
 			resp.StatusCode, cfg.Server, truncateDiag(string(body)))
 	}
 
@@ -555,11 +565,13 @@ func ValidateAgainstServer(cfg *KeeperConfig, httpc *http.Client) error {
 	//    心跳中间件对本端点强制四头，缺任一=400 missing_header——T1 桩校验无中间件
 	//    未暴露，实机首跑即拒起；身份头=坐标四参，语义自洽）。
 	d := diagList{}
+	unreachableCols := false
 	for i, t := range cfg.Targets {
 		api := base + "/api/v1/projects/" + url.PathEscape(t.Project) + "/columns"
 		resp, err := doRequestHeaders(ctx, httpc, cfg.Token, http.MethodGet, api, identityHeaders(t))
 		if err != nil {
 			d.addf("targets[%d].project: 服务端栏目查询失败: %v（project=%q）", i, err, t.Project)
+			unreachableCols = true // 网络层不可达类（HTTP 未应答）——重试窗分类面
 			continue
 		}
 		body := readBodyCapped(resp)
@@ -603,7 +615,7 @@ func ValidateAgainstServer(cfg *KeeperConfig, httpc *http.Client) error {
 			d.addf("targets[%d].column: 服务端栏目不存在: %q（project=%q）", i, t.Column, t.Project)
 		}
 	}
-	return d.err()
+	return unreachableCols, d.err()
 }
 
 // truncateDiag 诊断内嵌响应片段截断（200 字节上限，截断点回退到 rune 起始字节，

@@ -162,7 +162,7 @@ func usage() {
   window    时间窗组 <set|list|now>（B4 范围）
   watch     哨兵值守 <信箱轮询>（B3 范围）
   status    状态观测 <单栏目|global>（B3 范围）
-  keeper    哨兵保活代理 --config <路径>（b1 范围）
+  keeper    哨兵保活代理 --config <路径>；服务化 install-service/uninstall-service（v0.6.1 原生 SCM 动词）
   hook      hook 观测层 <heartbeat|action>（v0.5.2 Phase 1：Stop/PostToolUse hook 入口）
   mcp       MCP server（stdio，四工具 send/poll/ack/status；身份四参=缺省身份）
 `)

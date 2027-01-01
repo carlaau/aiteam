@@ -1,4 +1,7 @@
 ﻿# keeper-service-restart.ps1 —— aiteam keeper 服务重启（Windows NSSM 形态）
+# 【已退役 v0.6.1】keeper 服务化已改原生 SCM 动词 aiteam keeper install-service/uninstall-service
+# （docs/keeper部署运维.md §三）——本重启脚本不再用于新面，保留理由=失败回滚动线依赖
+# （原生安装失败时按本脚本回滚 NSSM 形态），删除候清理族。
 # 重启 NSSM 托管的 keeper Windows 服务（keeper-service-install.ps1 所注册服务的管理动作）。
 # 语义=stop（未运行/已停=容忍继续）+ start 两步——对运行中/已停服务同式可起；NSSM 原生
 # 单命令等价形 `nssm restart <服务名>`（本脚本取两步形态便于分步报错定位）。

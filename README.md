@@ -381,7 +381,7 @@ zcode plugins uninstall aiteam@<marketplace-id> --force                  # 卸�
 |---|---|---|
 | [README](README.md)（本页） | 所有访客 | 门面：核心能力 / 适用场景 / 第一次用分流 / AI 接入指令 / 命令速查与退出码 |
 | [docs/安装配置.md](docs/安装配置.md) | 部署配置的人类 | 从零到首个项目跑通的一步步手册：安装 / 起服务 / 登记动线 / 运维四件事 / 卸载清单 / 服务自启 / 看板详解 / 操作面 FAQ |
-| [docs/keeper部署运维.md](docs/keeper部署运维.md) | keeper 部署运维者 | 无人值守执行端专册：keeper.json 字段全集 / NSSM 三脚本与服务自愈演练 / 编排纪律四条 / 与哨兵共存渐进迁移 / keeper FAQ |
+| [docs/keeper部署运维.md](docs/keeper部署运维.md) | keeper 部署运维者 | 无人值守执行端专册：keeper.json 字段全集 / 原生服务动词（install/uninstall-service）与服务自愈演练 / 编排纪律四条 / 与哨兵共存渐进迁移 / keeper FAQ |
 | [docs/接入指南.md](docs/接入指南.md) | 接入方与运维 | 多机多客户端部署与接入详解：服务部署 / 配置字段表 / token / CLI 接入 / 双客户端示例 / 会话编制 / 备份与故障语义 |
 | [.aiteam/onboarding.md](.aiteam/onboarding.md) | 参与本仓开发的 AI 会话 | 开工第一读（服务地址 / 身份四参 / 五命令 / 哨兵纪律；你自己的项目里由 `aiteam init` 播种同位文件） |
 

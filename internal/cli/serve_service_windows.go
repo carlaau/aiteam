@@ -1,17 +1,21 @@
 //go:build windows
 
 // serve_service_windows.go —— v0.6-M64 W-B T1/T2 serve 原生 Windows 服务化
-// （NSSM 包装层退役——serve 一件，keeper 服务化另批候选）：
+// （NSSM 包装层退役——serve 一件）+ v0.6.1 T0 日志落点顺带修（P2-11 同病）：
 //
-//   - T1 运行形态：`aiteam serve --service`——golang.org/x/sys/windows/svc（go.mod
-//     既有 module 内子包，依赖面零新增，候裁 a）实现 svc.Handler.Execute；
+//   - T1 运行形态：`aiteam serve --service`——svc.Handler.Execute（骨架/安装面/
+//     停机删除/等待服务态/RecoveryAction 段自 v0.6.1 起与 keeper 共享
+//     service_common_windows.go——P2-9 双胞胎共享件，差异参数显式回放：缺省名/
+//     --config 可空/停机等待 15s/单档 RecoveryAction/泵退出形态——行为逐字节保持）；
 //     Stop/Shutdown 分支接 serve.go 既有 shutdown() 语义（Shutdown 等 in-flight
 //     收敛+10s 上限强制收敛——排空定义=既有语义，勿重定义）；前台形态缺省逐字节
 //     零变化。
 //   - T2 安装面：`aiteam serve install-service`/`uninstall-service`——svc/mgr
-//     CreateService（失败恢复策略 RecoveryAction 重启延迟 5s/ResetPeriod 86400s，
-//     候裁 e）+安装幂等（已装=提示 exit 0 或 --force 重装）+账户面（--user/--password
-//     透传 CreateService 起始名，缺省 LocalSystem——NSSM ObjectName 专用账户等价物）。
+//     CreateService（失败恢复策略 RecoveryAction 重启延迟 5s/ResetPeriod 86400s）
+//     +安装幂等+账户面（--user/--password 透传，缺省 LocalSystem）。
+//   - T0（v0.6.1 P2-11）：服务形态日志落部署根（exe 目录）serve-service.log 追加
+//     写+10MB 轮转（镜像 keeper 实现）——serve --config 可空三态下落点恒定义；
+//     落点不可用→降级 stderr 不阻启动。
 //
 // 服务名纪律（红线①）：服务形态测试一律 temp 服务名+temp 二进制+temp 库目录
 // （如 aiteam-selftest-*），绝不 sc 触碰生产 aiteam/aiteam-keeper 两服务；测毕即卸即清。
@@ -20,8 +24,9 @@ package cli
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -35,11 +40,23 @@ import (
 const defaultServiceName = "aiteam"
 
 // svcRecoveryDelay SCM 失败恢复重启延迟（候裁 e：5s——SCM 自动拉起兜底，与 NSSM
-// Restart 常用值同量级）；svcRecoveryResetPeriod 计数重置期（86400s=1 天）。
+// Restart 常用值同量级）；serve 服务日志文件名（v0.6.1 T0：部署根恒定义）。
 const (
-	svcRecoveryDelay       = 5 * time.Second
-	svcRecoveryResetPeriod = 86400
+	svcRecoveryDelay      = 5 * time.Second
+	serveSvcLogFileName   = "serve-service.log"
+	serveSvcUninstallWait = 15 * time.Second // 停机等待既有值（≥排空上限 10s——零变化）
 )
+
+// serveSvcParams 双胞胎差异参数面（P2-9——serve 侧回放值=既有行为逐字节）。
+func serveSvcParams() *svcTwinsParams {
+	return &svcTwinsParams{
+		cmdLabel:       "aiteam serve",
+		defaultName:    defaultServiceName,
+		configRequired: false, // serve --config 可空（exe 目录探测链）
+		uninstallWait:  serveSvcUninstallWait,
+		nssmGuard:      false, // 辨 NSSM=keeper 迁移窗口新增面——serve 零变化
+	}
+}
 
 // serveService svc.Handler 实现（W-B T1）：ctx 由 SCM ChangeRequest 驱动 cancel
 // （Stop/Shutdown→既有 shutdown 语义收敛）；ready 回调（Listen 就绪）报 SCM
@@ -48,36 +65,28 @@ type serveService struct {
 	args []string // --service 之后剩余 serve 参数（--config 等透传装配链）
 }
 
-// Execute svc.Handler 契约实现。返回 (false, exitCode)：exitCode 0=优雅停机
-// （进程真退+端口释放+锁释放——W-B T6 优雅 stop 幕断言面）。
+// Execute svc.Handler 契约实现（骨架=svcExecFrame 共享件，参数回放 serve 先例
+// 行为逐字节：run 返回后无条件报 StopPending〔stopPendingAlways——含启动失败，
+// P2-1 指出的先例同病保留零变化〕；泵首个 Stop 即退出〔pumpExitsOnStop〕；
+// StopPending 只在收尾报〔pumpStopPending=false〕）。返回 (false, exitCode)：
+// exitCode 0=优雅停机（进程真退+端口释放+锁释放——W-B T6 优雅 stop 幕断言面）。
 func (m *serveService) Execute(_ []string, r <-chan svc.ChangeRequest, s chan<- svc.Status) (bool, uint32) {
-	s <- svc.Status{State: svc.StartPending, WaitHint: 15_000}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		for req := range r {
-			switch req.Cmd {
-			case svc.Stop, svc.Shutdown:
-				cancel() // serve 的 ctx.Done 分支→shutdown()（10s 上限排空既有语义）
-				return
-			case svc.Pause, svc.Continue:
-				// 一期不接 Pause/Continue（serve 无可暂停语义——SCM 不发未 Accept 的请求）
-			}
+	return svcExecFrame(r, s, svcExecFrameOpts{
+		startWaitHint:     15_000,
+		stopWaitHint:      uint32(shutdownGracePeriod / time.Millisecond),
+		stopPendingAlways: true,
+		pumpStopPending:   false,
+		pumpExitsOnStop:   true,
+	}, func(ctx context.Context, report svcReportFunc) uint32 {
+		err := serve(ctx, m.args, func(addr string) {
+			report(svc.Running, svc.AcceptStop|svc.AcceptShutdown, 15_000)
+			_ = addr // listen 地址不透 SCM（看板/日志面已有）
+		})
+		if err != nil && !errors.Is(err, errServiceStopped) {
+			return 1
 		}
-	}()
-	ready := func(addr string) {
-		s <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown, WaitHint: 15_000}
-		_ = addr // listen 地址不透 SCM（看板/日志面已有）
-	}
-
-	err := serve(ctx, m.args, ready)
-
-	// 收尾：SCM StopPending（停机窗报告——NSSM 2017 停机报告缺失缺陷的根修对照面）。
-	s <- svc.Status{State: svc.StopPending, WaitHint: uint32(shutdownGracePeriod / time.Millisecond)}
-	if err != nil && !errors.Is(err, errServiceStopped) {
-		return false, 1
-	}
-	return false, 0
+		return 0
+	})
 }
 
 // errServiceStopped 优雅停机语义哨兵（serve ctx.Done 分支返回值经 shutdown 透传，
@@ -87,6 +96,21 @@ var errServiceStopped = errors.New("服务已优雅停机")
 // runServiceMode --service 分流落点（serve.go 调用；svc.Run 阻塞至 SCM 停机）。
 // ctx 参数仅保签名对齐（svc 形态的停机 ctx 由 Execute 自建——SCM 请求面驱动）。
 func runServiceMode(_ context.Context, restArgs []string, configPath string) error {
+	// v0.6.1 T0（P2-11）：服务形态日志落部署根 serve-service.log（exe 目录——
+	// serve --config 可空三态下落点恒定义）追加写+10MB 轮转（镜像 keeper 实现，
+	// 候裁 d）；落点不可用→降级 stderr 不阻启动。双写顺序=文件在前 stderr 在后
+	// （io.MultiWriter 遇错即停语义——文件是主落点；rotateWriter 包内吸收文件段
+	// 错误保 stderr 段）。前台形态不建落点（slog 缺省 stderr 逐字节零变化）。
+	root, derr := exeDir()
+	if w, lerr := openServiceLog(root, serveSvcLogFileName); lerr != nil {
+		lerrOut := lerr
+		if derr != nil {
+			lerrOut = fmt.Errorf("%v（exe 目录解析: %v）", lerr, derr)
+		}
+		slog.Warn("serve 服务日志落点不可用——降级 stderr 不阻启动", "dir", root, "err", lerrOut)
+	} else {
+		slog.SetDefault(slog.New(slog.NewTextHandler(io.MultiWriter(w, os.Stderr), nil)))
+	}
 	args := restArgs
 	if configPath != "" {
 		args = append([]string{"--config", configPath}, args...)
@@ -117,48 +141,29 @@ func runServeServiceCmd(verb string, args []string) error {
 	return fmt.Errorf("%w: 未知服务动词 %q", ErrUsage, verb)
 }
 
-// serveInstallFlags 安装/卸载共用参数面。
-type serveInstallFlags struct {
-	name     string // 服务名（temp 测试=aiteam-selftest-*，红线①）
-	config   string // --config 透传（binPath 固化）
-	user     string // 账户面（NSSM ObjectName 专用账户等价物；空=LocalSystem）
-	password string
-	force    bool // 已装时重装（Delete→重 Create）
-}
+// serveInstallFlags 安装/卸载共用参数面（共享件别名——P2-9 单源，测试形态兼容面）。
+type serveInstallFlags = svcInstallFlags
 
+// parseServeInstallFlags 安装参数面解析（共享件薄壳——缺省名/config 可空差异回放）。
 func parseServeInstallFlags(verb string, args []string, f *serveInstallFlags) error {
-	fs := flag.NewFlagSet("aiteam serve "+verb, flag.ContinueOnError)
-	fs.StringVar(&f.name, "name", defaultServiceName, "服务名（temp 测试须用 aiteam-selftest-* 形态；绝不触碰生产 aiteam-keeper）")
-	fs.StringVar(&f.config, "config", "", "配置文件路径（固化进服务 binPath；空=exe 目录探测链）")
-	fs.StringVar(&f.user, "user", "", "服务运行账户（NSSM ObjectName 专用账户等价物；空=LocalSystem）")
-	fs.StringVar(&f.password, "password", "", "服务运行账户密码（--user 非空时配套）")
-	fs.BoolVar(&f.force, "force", false, "已安装时先卸再装（重装）")
-	if err := fs.Parse(args); err != nil {
-		return fmt.Errorf("%w: %v", ErrUsage, err)
+	parsed, err := parseSvcInstallFlags(serveSvcParams(), verb, args)
+	if f != nil {
+		*f = parsed
 	}
-	if fs.NArg() > 0 {
-		return fmt.Errorf("%w: 无法识别的位置参数 %q", ErrUsage, fs.Args())
-	}
-	return nil
+	return err
 }
 
 // serviceBinPath 服务可执行命令行固化（exe 绝对路径+serve --service+--config）：
 // 跨机拷贝即用判据的落点——binPath 引用本机 exe 绝对路径，重装/移动部署根需重装
-// （幂等重装面覆盖）。
+// （幂等重装面覆盖）。共享件薄壳（buildSvcBinPath——7045 逐段转义形态单源）。
 func serviceBinPath(configPath string) (string, []string, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return "", nil, fmt.Errorf("解析自身可执行文件失败: %w", err)
-	}
-	args := []string{"serve", "--service"}
-	if configPath != "" {
-		args = append(args, "--config", configPath)
-	}
-	return exe, args, nil
+	return buildSvcBinPath("serve", configPath)
 }
 
-// runServeInstall 安装面（W-B T2）：svc/mgr CreateService+RecoveryAction+幂等。
+// runServeInstall 安装面（W-B T2）：svc/mgr CreateService+RecoveryAction+幂等
+// （共享件组装——文案与行为逐字节保持先例）。
 func runServeInstall(args []string) error {
+	params := serveSvcParams()
 	var f serveInstallFlags
 	if err := parseServeInstallFlags("install-service", args, &f); err != nil {
 		return err
@@ -166,7 +171,11 @@ func runServeInstall(args []string) error {
 	if f.user == "" && f.password != "" {
 		return fmt.Errorf("%w: --password 须与 --user 配套（LocalSystem 无需密码）", ErrUsage)
 	}
-	exePath, svcArgs, err := serviceBinPath(f.config)
+	cfgAbs, err := resolveSvcConfigPath(&f, params.configRequired)
+	if err != nil {
+		return err
+	}
+	exePath, svcArgs, err := serviceBinPath(cfgAbs)
 	if err != nil {
 		return err
 	}
@@ -183,7 +192,7 @@ func runServeInstall(args []string) error {
 			fmt.Printf("服务 %s 已安装（重装请加 --force；现有配置不动）\n", f.name)
 			return nil
 		}
-		if err := uninstallServiceByName(m, f.name); err != nil {
+		if err := uninstallServiceByName(m, f.name, params.uninstallWait); err != nil {
 			return fmt.Errorf("重装前置卸载失败: %w", err)
 		}
 	}
@@ -200,18 +209,16 @@ func runServeInstall(args []string) error {
 	}
 	// exepath=裸 exe、args 逐段传（mgr 内部逐段 EscapeArg）——注册面与裸 sc
 	// create binPath= 同型（7045 双层转义缺陷回归锚见 TestServiceBinPathRegistryForm）。
-	s, err := m.CreateService(f.name, exePath, cfg, svcArgs...)
+	s, err := createSvcWithRecovery(m, f.name, exePath, cfg, svcArgs,
+		[]mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: svcRecoveryDelay}},
+		uint32(svcRecoveryResetPeriod))
 	if err != nil {
-		return fmt.Errorf("创建服务 %s 失败: %w", f.name, err)
+		return err
 	}
 	defer s.Close()
 
 	// 失败恢复策略（候裁 e）：崩溃/强杀后 SCM 自动重启（延迟 5s，重置期 1 天）
 	// ——强杀自愈幕的机制面（进程真死≠服务死：SCM 拉起新进程恢复值守）。
-	ra := []mgr.RecoveryAction{{Type: mgr.ServiceRestart, Delay: svcRecoveryDelay}}
-	if err := s.SetRecoveryActions(ra, uint32(svcRecoveryResetPeriod)); err != nil {
-		return fmt.Errorf("设置失败恢复策略失败: %w", err)
-	}
 	fmt.Printf("服务 %s 已安装（bin=%s %s；启动: net start %s；停止: net stop %s；卸载: aiteam serve uninstall-service --name %s）\n",
 		f.name, exePath, strings.Join(svcArgs, " "), f.name, f.name, f.name)
 	return nil
@@ -220,6 +227,7 @@ func runServeInstall(args []string) error {
 // runServeUninstall 卸载面（W-B T2）：标记删除（运行中服务=先 net stop 再卸——
 // 提示面）；幂等（未装=提示 exit 0）。
 func runServeUninstall(args []string) error {
+	params := serveSvcParams()
 	var f serveInstallFlags
 	if err := parseServeInstallFlags("uninstall-service", args, &f); err != nil {
 		return err
@@ -233,42 +241,9 @@ func runServeUninstall(args []string) error {
 		fmt.Printf("服务 %s 未安装（幂等卸载零动作）\n", f.name)
 		return nil
 	}
-	if err := uninstallServiceByName(m, f.name); err != nil {
+	if err := uninstallServiceByName(m, f.name, params.uninstallWait); err != nil {
 		return err
 	}
 	fmt.Printf("服务 %s 已卸载（标记删除：运行中实例停止后彻底移除；残留句柄由 SCM 回收）\n", f.name)
 	return nil
-}
-
-// uninstallServiceByName 停机+删除共面（--force 重装与卸载共用）：运行中先发
-// Stop 控制并等 STOPPED（停机报告语义齐备——NSSM STOP_PENDING 卡死缺陷的根修
-// 对照面），再 Delete 标记删除。
-func uninstallServiceByName(m *mgr.Mgr, name string) error {
-	s, err := m.OpenService(name)
-	if err != nil {
-		return nil // 竞态：已不在——幂等零动作
-	}
-	defer s.Close()
-	if st, serr := s.Query(); serr == nil && st.State != svc.Stopped {
-		if _, serr := s.Control(svc.Stop); serr == nil {
-			waitServiceState(s, svc.Stopped, 15*time.Second)
-		}
-	}
-	if err := s.Delete(); err != nil {
-		return fmt.Errorf("删除服务 %s 失败: %w", name, err)
-	}
-	return nil
-}
-
-// waitServiceState 轮询等服务到达目标态（停机窗收敛上限 timeout——到时即返回，
-// Delete 对 STOP_PENDING 态服务仍可标记删除，SCM 停机后回收）。
-func waitServiceState(s *mgr.Service, want svc.State, timeout time.Duration) {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		st, err := s.Query()
-		if err != nil || st.State == want {
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
 }

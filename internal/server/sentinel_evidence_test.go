@@ -109,6 +109,60 @@ func TestClassifySentinelEvidence(t *testing.T) {
 	}
 }
 
+// TestClassifySentinelEvidenceSameSecondRace v0.6.0 生产校准异常复现（总控哨兵
+// 实证：pid 活+hostname 同机+ping 新鲜恒 degraded）——同秒竞态形态：NowUTC
+// 秒级截断（timeLayoutISO8601Z）vs createdAt 纳秒精度（Windows Filetime），keeper
+// spawn 的 watch 起跑到注册亚秒窗内，started_at=T0（截断）而 createdAt=T0.8——
+// createdAt.After(started) 把亚秒序倒挂误判成 pid 复用形态（degraded）。
+func TestClassifySentinelEvidenceSameSecondRace(t *testing.T) {
+	withTestHostname(t, "SELF-HOST")
+	// 桩：进程活，创建时刻=T0.8（纳秒精度——真实 Filetime 形态）。
+	withTestProbe(t, func(pid int) (time.Time, bool) {
+		return time.Date(2027, 1, 2, 12, 0, 0, 800_000_000, time.UTC), true
+	})
+	const startedAt = "2027-01-02T12:00:00Z" // NowUTC 秒级截断形态（同秒）
+	got := classifySentinelEvidence(100, "SELF-HOST", startedAt, "SELF-HOST")
+	if got != "verified" {
+		t.Fatalf("同秒竞态形态 evidence = %q，期望 verified（亚秒倒挂≠pid 复用——生产校准异常复现）", got)
+	}
+}
+
+// TestClassifySentinelEvidenceSecondGranularity 秒粒度对齐边界三态：
+// ①跨秒正常窗（创建 00.9、注册截断 01）=verified（创建先于注册——Truncate 不误伤）；
+// ②复用形态（创建晚于 started_at 达分钟级）=degraded 保持（对齐不回退拦截）；
+// ③恰同秒整点（createdAt=started 同秒 0 纳秒）=verified。
+func TestClassifySentinelEvidenceSecondGranularity(t *testing.T) {
+	withTestHostname(t, "SELF-HOST")
+	withTestProbe(t, func(pid int) (time.Time, bool) {
+		switch pid {
+		case 100: // 跨秒正常窗：创建 12:00:00.9，注册截断 12:00:01
+			return time.Date(2027, 1, 2, 12, 0, 0, 900_000_000, time.UTC), true
+		case 200: // pid 复用：创建 12:05（晚 5 分钟——跨秒以上量级）
+			return time.Date(2027, 1, 2, 12, 5, 0, 0, time.UTC), true
+		case 300: // 恰同秒整点：创建=started 同刻
+			return time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC), true
+		}
+		return time.Time{}, false
+	})
+	cases := []struct {
+		name    string
+		pid     int64
+		started string
+		want    string
+	}{
+		{"跨秒正常窗=verified", 100, "2027-01-02T12:00:01Z", "verified"},
+		{"复用跨秒以上=degraded 保持", 200, "2027-01-02T12:00:00Z", "degraded"},
+		{"恰同秒整点=verified", 300, "2027-01-02T12:00:00Z", "verified"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classifySentinelEvidence(tc.pid, "SELF-HOST", tc.started, "SELF-HOST"); got != tc.want {
+				t.Errorf("classify(%d, started=%s) = %q，期望 %q", tc.pid, tc.started, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestEvidenceRankStrongest 合并最强证据排序（verified>degraded>residual）。
 func TestEvidenceRankStrongest(t *testing.T) {
 	if evidenceRank("verified") <= evidenceRank("degraded") || evidenceRank("degraded") <= evidenceRank("residual") {

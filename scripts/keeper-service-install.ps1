@@ -1,4 +1,7 @@
 ﻿# keeper-service-install.ps1 —— aiteam keeper 服务安装（Windows NSSM 形态）
+# 【已退役 v0.6.1】keeper 服务化已改原生 SCM 动词 aiteam keeper install-service/uninstall-service
+# （docs/keeper部署运维.md §三）——本安装脚本不再用于新面，保留理由=失败回滚动线依赖
+# （原生安装失败时按本脚本回滚 NSSM 形态），删除候清理族。
 # 把 `aiteam keeper`（无人值守执行端编排器）注册为 NSSM 托管的 Windows 服务并启动。
 # 服务参数 = keeper --config "<keeper.json 绝对路径>"——命令形对齐 README §8 serve 先例
 # （`nssm install aiteam "<安装根>\aiteam.exe" serve`；keeper 版把 serve 换成 keeper + --config）。

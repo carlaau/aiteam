@@ -1,6 +1,6 @@
 # keeper 部署运维（无人值守执行端专册）
 
-> 本册定位：keeper 无人值守执行端的部署与运维专册——keeper.json 配置字段全集、Windows NSSM 服务部署、编排纪律、与原哨兵功能的共存迁移、keeper 面常见问题。
+> 本册定位：keeper 无人值守执行端的部署与运维专册——keeper.json 配置字段全集、Windows 原生服务部署（v0.6.1 起 SCM 原生动词，NSSM 包装层已退役）、编排纪律、与原哨兵功能的共存迁移、keeper 面常见问题。
 > 导航：[返回 README](../README.md) ｜ 相邻册：[安装配置（人类一步步配置手册）](安装配置.md) ｜ [接入指南（多机多客户端接入详解）](接入指南.md)
 
 ## 一、keeper 是什么
@@ -8,7 +8,7 @@
 keeper = **无人值守执行端编排器**（OS 常驻进程，命令族表 `keeper` 行）：对 keeper.json 清单内坐标**代挂哨兵**，并按消息命中**拉起 headless AI 回合**（回合内 AI 以 `.agents/skills/online-executor/SKILL.md` 为契约履职），外加巡检自愈。它解决的问题是：已接入的坐标不再需要人开着 AI 窗口挂哨兵值守——消息来了 keeper 自动拉起一个回合处理并回执，全程无人值守。
 
 - 启动形态：`aiteam keeper --config <keeper.json 绝对路径>`（`--config` 显式路径**必填**，无隐式缺省落点——服务账户 profile 下隐式路径会静默指错位，keeper 对缺配置文件直接拒起）；实况参数以 `aiteam keeper --help` 为准。
-- 长期部署：经 OS 服务托管常驻（Windows 用本册 §三 NSSM 三脚本；服务名惯例 `aiteam-keeper`，与 serve 的 `aiteam` 服务同前缀可区分）。
+- 长期部署：经 OS 服务托管常驻（Windows 用本册 §三 原生动词 `aiteam keeper install-service`；服务名惯例 `aiteam-keeper`，与 serve 的 `aiteam` 服务同前缀可区分）。
 - 机制详解与总述见 [README 命令族速查表 keeper 行](../README.md#命令族速查按场景)。
 
 ## 二、keeper.json 配置字段全集
@@ -64,43 +64,82 @@ keeper = **无人值守执行端编排器**（OS 常驻进程，命令族表 `ke
 - **未知字段拒起**：keeper.json 里出现上表之外的键即拒起（字段名打错静默缺省=配置假象，快失败优于静默纠偏）；JSON 顶层多余内容同样拒起。
 - **校验两段式**，最终启动校验=两段串联：① `ValidateConfig` 本地段（零 HTTP）：坐标清单非空 / 逐坐标 cwd 存在性与 role 形态与坐标去重与 baseline 非负 / 模板占位符完整+首 token 可定位 / 环境白名单条目格式 / db_path 库文件预检 / server 形态与 token 必填 / 数值字段正性；② `ValidateAgainstServer` 服务端段（HTTP）：探活 ping + 逐坐标项目与栏目实存核验。失败一次报全全部问题项（不逐轮试错），逐条指认具体字段。
 
-## 三、服务部署（Windows NSSM）
+## 三、服务部署（Windows 原生 SCM——v0.6.1 起）
 
-`aiteam keeper` 随终端存活——长期部署注册为 OS 常驻服务。官方仓提供三脚本代跑装/卸/重启（内容以各脚本头注释为准，此处给用法速览）：
+`aiteam keeper` 随终端存活——长期部署注册为 OS 常驻服务。**v0.6.1 起 keeper 服务化退役 NSSM 包装层，走 aiteam 原生动词**（与 serve 先例同形；安装/卸载/重启均需管理员令牌 UAC——**部署方在环项**）：
 
-| 脚本 | 动作 | 用法（管理员 PowerShell） |
+| 动作 | 命令（管理员终端） |
+|---|---|
+| 安装 | `aiteam keeper install-service --name <服务名> --config <keeper.json 绝对路径> [--user <域\账户> --password <密码>] [--force]` |
+| 卸载 | `aiteam keeper uninstall-service --name <服务名> [--config <keeper.json 绝对路径>]` |
+| 重启 | `net stop <服务名>` → `net start <服务名>`（或先 uninstall 再 install） |
+
+参数口径：
+
+- `--name` **必填无缺省**（缺省名=生产名 `aiteam-keeper`，迁移窗口漏传即触生产——安装动线恒显式传名）；**演练/E2E 一律传演练专用名**（前缀 `aiteam-selftest-keeper-`），不与生产名冲突。
+- `--config` **必填+安装期绝对化+存在性校验**（binPath 固化绝对路径——服务进程工作目录=System32，相对值落错位）。
+- `--user`/`--password` 服务运行账户（缺省 LocalSystem）；`--force` 已装时重装（对 NSSM 托管服务一律拒绝——见下辨 NSSM 句）。
+
+服务形态行为面（v0.6.1 新增，仅 `--service` 形态生效，前台零变化）：
+
+- **日志落点**：`keeper.json 同目录 keeper-service.log`（追加写+10MB 在役轮转——与 NSSM 时代同目录同名，排障路径零变化）；启动诊断（拒起校验/锁/开库）双写同落点，落点不可用降级 stderr 不阻启动。
+- **路径拒闸**：`db_path`/`targets[].cwd` 相对值**服务形态启动即拒**（诊断句点名 System32）——NSSM AppDirectory 工作目录兜底已随包装层退役，相对路径在原生形态=静默落错位。
+- **启动重试窗**：服务形态启动 15s 窗内对 serve 网络不可达退避重试（开机启动序——serve 与 keeper 两自启服务并发起跑的竞态面），超窗判配置错停 STOPPED；前台单次校验零变化。
+- **停机面**：`net stop`→SCM StopPending（排空上限 15s 内收敛：在途回合杀树迁 queued+代挂哨兵树收）→STOPPED 退 0；**停机=硬终止代挂哨兵、不发注销**——哨兵行按残值窗 15s 失活成死行（既有设计），**15s 内快速重启后首 tick 查岗判死 --force 接管+一条 important 通报（1h 窗去重）属预期行为**，勿当异常工单。
+
+退出码→恢复策略映射表（SCM 侧去向——判别排障先看此表）：
+
+| keeper 退出形态 | 退出码（svc 专用码） | 原生去向 |
 |---|---|---|
-| `scripts/keeper-service-install.ps1` | 安装（install + 托管参数 set + 启动） | `powershell -File scripts/keeper-service-install.ps1 -BinPath "<安装根>\aiteam.exe" -ConfigPath "<keeper.json 绝对路径>" [-ServiceName aiteam-keeper] [-NssmPath nssm]` |
-| `scripts/keeper-service-uninstall.ps1` | 卸载（stop + remove confirm；不碰 keeper.json/库文件/工作区） | `powershell -File scripts/keeper-service-uninstall.ps1 [-ServiceName aiteam-keeper] [-ConfigPath <keeper.json 绝对路径>] [-NssmPath nssm]` |
-| `scripts/keeper-service-restart.ps1` | 重启（stop 容忍未运行 + start） | `powershell -File scripts/keeper-service-restart.ps1 [-ServiceName aiteam-keeper] [-NssmPath nssm]` |
+| 收到停机请求优雅停机 | 0 | 不恢复（STOPPED/0——E2E 负断言面） |
+| 启动拒起：--config 缺失/加载失败/校验失败/重试窗耗尽 serve 不可达 | 2 | 有意保留可见停态（SERVICE_EXIT_CODE=2，WIN32_EXIT_CODE=1066 形态；诊断看 keeper-service.log） |
+| 启动失败：锁被占/开库失败/启动回收失败；主环运行错 | 1 | 有意收敛可见停态（不重启循环；写明非回归差异——NSSM 缺省对非 2 退码会重启，原生不自愈=有意差异） |
+| 进程被强杀/崩溃 | —（SCM 侧） | RecoveryAction 递增重启：**首失败档 5s→1min→5min**（计数重置期 1 天）——强杀自愈 20s 内 RUNNING（首档断言窗） |
 
-参数口径（三脚本通用）：
+幂等与辨 NSSM（迁移窗口纪律）：
 
-- `-ServiceName` 缺省 `aiteam-keeper`（生产名惯例）；**演练/E2E 一律传演练专用名**（如 `aiteam-keeper-demo`），不与生产名冲突。
-- `-BinPath` / `-ConfigPath` 必填且须存在，脚本内部再强制绝对化校验（服务账户 profile 下 `~` 解析不可靠）。
-- 三动作（装/卸/重启）**均需管理员令牌（UAC 提权）**——NSSM 写注册表与服务控制需管理员权限，这是**部署方在环项**：无法无人值守自动部署，须部署者亲自提权执行。
+- install 对已装**原生**服务：提示已装退 0；`--force` 重装。对 **NSSM 托管**服务（ImagePath 非本 exe+`--service` 形态）：**拒绝执行+明示迁移三步**——①停旧服务（`net stop aiteam-keeper`）②移除 NSSM 注册（`nssm remove aiteam-keeper confirm`）③重跑 install。**生产迁移禁 `--force` 捷径**（M-48 ② STOP_PENDING 撞车在案）。
+- uninstall 辨 NSSM 同拒（迁移窗口裸跑不得触碰生产 NSSM 服务）；运行中原生服务=**自动优雅停机+停机前告知句**（在途回合迁 queued、代挂哨兵全部终止）后标记删除；`--config` 给了可打印逐坐标 keeper-managed.json 残留提醒清单（**只打印不删**——残留会让 AI 窗按判定表误读「已管辖→零哨兵动作」而坐标失守，删除须人工核对执行）。
 
-安装脚本的托管参数要点（NSSM 能力面）：AppDirectory=keeper.json 所在目录（服务缺省工作目录兜底）；AppStdout/AppStderr 同指 keeper.json 所在目录 `keeper-service.log`（keeper 自身日志走 stderr，不重定向则散失）；AppRotateOnline=1 在役日志轮转（字节阈值 `nssm set <服务名> AppRotateBytes <字节>` 阈值运维自定）；**AppExit 2=Exit**——退出码 2 是 keeper 配置校验失败拒起，选 Exit 让服务停在可见 STOPPED 态并留事件日志（避免缺省 Restart 以约 4 分钟一次无限重启持续写 ERROR）。
+### 部署前提五项（逐项核对）
 
-幂等语义：install 对已存在服务报错退出 1（先 uninstall 或改演练专用名）；uninstall 对不存在的服务提示无需清理退出 0；restart 对未注册服务报错退出 1（先 install）。
-
-### 部署前提五项（install 脚本头注，逐项核对）
-
-1. **范围**：三脚本仅覆盖 Windows NSSM 形态；systemd/launchd 等 OS 形态候后续迭代——服务参数同理（`keeper --config <绝对路径>`），可手工照搬 [安装配置 §8](安装配置.md#8-服务自启开机常驻可选) 的 serve 先例。
-2. **服务运行账户**：NSSM 缺省 LocalSystem——keeper.json 与工作区路径读权限按实际部署账户核对；**部署风险**：keeper 拉起的无人值守回合为 yolo 档 AI，缺省 LocalSystem 等于让自动执行的 AI 以 SYSTEM 权限落机器，生产建议换专用最小权限账户（`nssm set <服务名> ObjectName <域>\<账户> <密码>`）。
-3. **路径全绝对化**：`--config` 必须显式绝对路径（keeper 自身拒起隐式路径，同口径）。
-4. **执行端依赖**：headless 回合依赖 node 在 PATH + provider 配置文件路径（`provider_config_path` 显式绝对路径，含密钥不入仓）；**服务账户的 PATH 与交互账户不同**——部署后先以演练配置单回合验证执行端可达再上生产。
+1. **范围**：原生动词覆盖 Windows SCM 形态；systemd/launchd 等 OS 形态候后续迭代——服务参数同理（`keeper --config <绝对路径>`），可手工照搬 [安装配置 §8](安装配置.md#8-服务自启开机常驻可选) 的 serve 先例。
+2. **服务运行账户**：缺省 LocalSystem——keeper.json 与工作区路径读权限按实际部署账户核对；**部署风险**：keeper 拉起的无人值守回合为 yolo 档 AI，缺省 LocalSystem 等于让自动执行的 AI 以 SYSTEM 权限落机器，生产建议换专用最小权限账户（`--user <域\账户> --password <密码>`）。
+3. **路径全绝对化**：`--config` 必须显式绝对路径（keeper 自身拒起隐式路径；服务形态另有 db_path/cwd 相对拒闸双保险）。
+4. **执行端依赖**：headless 回合依赖 node 在 PATH + provider 配置文件路径（`provider_config_path` 显式绝对路径，含密钥不入仓）；**服务账户的 PATH 与交互账户不同**（命令模板首 token 的 PATH 风险既有口径）——部署后先以演练配置单回合验证执行端可达再上生产。
 5. **部署安全口径（分形态）**：**单机部署**=serve 监听强制回环（`aiteam-config.json` 的 `listen` 改 `127.0.0.1:8310`）+token 开启；**多机团队形态**=回环不可用，**token 强制开启+网络隔离指引**（防火墙把 8310 端口限制在可信网段）——keeper 的回合由消息命中拉起，serve 不开 token 且全网监听时，任何可达的发送方都能触发 keeper 拉起 AI 回合（无人值守 yolo 回合面），务必按形态收紧。
 
 ### 服务级自愈演练指引（部署方在环项）
 
-真实装/卸/重启三动作需 UAC 提权，属**部署方在环项**——上生产前按序演练一遍：
+真实装/卸/重启三动作需 UAC 提权，属**部署方在环项**——上生产前按序演练一遍（scripts/acceptance/keeper-native-service-e2e.sh 为同序五幕自检脚本，候提权执行）：
 
-1. **演练隔离三绑定**：演练配置的 server/db_path/坐标一律指向 temp 演练环境（勿绑生产库）；坐标用演练专用身份（如 `demo-p` / `demo-01` / `executor_demo`，禁用生产真实身份）；工作区=带独立 `.aiteam/cli.json` 指 temp 的临时目录。
-2. **装**：以演练专用服务名跑 install 脚本，确认服务 RUNNING、keeper-service.log 无校验诊断。
+1. **演练隔离三绑定**：演练配置的 server（temp serve 随机高端口，禁生产 8310）/db_path/坐标一律指向 temp 演练环境（勿绑生产库）；坐标用演练专用身份（禁用生产真实身份）；工作区=带独立 `.aiteam/cli.json` 指 temp 的临时目录。
+2. **装**：以演练专用服务名跑 install-service，确认服务 RUNNING、keeper-service.log 无校验诊断。
 3. **单回合验证**：向演练坐标发一条消息，确认 keeper 拉起回合、回执落库、回合退出（执行端可达性验证——服务账户 PATH 与交互账户不同，此步必做）。
-4. **自愈**：`nssm restart` 或强杀 keeper 进程后重启，确认启动回收三步序（清扫遗留进程树→running 回合迁 queued→进巡检）与断电自愈形态正常。
-5. **卸**：跑 uninstall 脚本（给 `-ConfigPath` 可获逐坐标 keeper-managed.json 声明文件残留提醒清单——**只打印提醒不自动删**：卸载/移出清单后声明文件残留会让 AI 窗按判定表误读「已管辖→零哨兵动作」而坐标失守，删除须人工核对执行）。
+4. **自愈**：`net stop`/`net start` 或强杀 keeper 进程（**只按自记录 PID**——禁 /IM 禁 /T）后重启，确认 RecoveryAction 递增拉起（首失败档 5s）、启动回收三步序（清扫遗留进程树→running 回合迁 queued→进巡检）与断电自愈形态正常。
+5. **卸**：跑 uninstall-service（给 `--config` 可获逐坐标 keeper-managed.json 声明文件残留提醒清单——只打印提醒不自动删，删除须人工核对执行）。
+
+### NSSM→原生托管能力对账表（沉淀固定节——下次退役承载照表过）
+
+> v0.6.1 keeper 服务化（NSSM 退役第二件）的逐项对账沉淀。**固定节**：下次退役任何承载层时照本表形态逐行过——「包装层替进程做的事必须逐项有人接」，缺一行=退役不完整（spec-review P2-3 判据）。
+
+| NSSM 侧能力 | NSSM 落点 | 原生现状（v0.6.1 落地） | 处置 |
+|---|---|---|---|
+| 管理员令牌预检 | install.ps1:76-82 | 运行期报错句「须管理员权限」（mgr.Connect 拒绝透传） | 一致 |
+| BinPath/ConfigPath 强制绝对化 | install.ps1:101-117 | install-service `--config` 必填+filepath.Abs 绝对化+存在性校验 | 已接手 |
+| AppDirectory=keeper.json 目录 | install.ps1:18-19、:137 | 无等价（服务进程工作目录=System32）——服务形态相对路径拒闸兜底 | 已接手（拒闸形态，os.Chdir 备案否决） |
+| 日志落盘 keeper-service.log | install.ps1:20-21、:142-151 | keeper.json 同目录追加写+启动诊断双写；落点不可用降级 stderr 不阻启动 | 已接手 |
+| 在役日志轮转 AppRotateOnline | install.ps1:22-24、:153-159 | 10MB 大小阈值简单轮转（AppRotateBytes 同量级） | 已接手 |
+| AppExit 2 Exit（配置错=可见停态） | install.ps1:25-28、:161-167 | svc 专用码 2=干净停机不自愈（行为等价，判别句 SERVICE_EXIT_CODE=2/1066） | 已接手 |
+| 崩溃自愈缺省 Restart（指数节流） | NSSM 缺省 | RecoveryAction 递增 5s/1min/5min+ResetPeriod 86400s | 已接手 |
+| 服务名缺省 aiteam-keeper、演练专用名纪律 | install.ps1:12-13 | `--name` 必填无缺省（缺省名=生产名漏传即触生产）——演练前缀 aiteam-selftest-keeper- 硬纪律 | 更严格 |
+| 幂等语义：服务已存在=报错退出 1 | install.ps1:119-123 | 已装提示退 0 / --force 重装 + 辨 NSSM（ImagePath 判）拒绝迁移窗口误触 | 语义更宽+迁移闸 |
+| 卸载 -ConfigPath 声明文件残留提醒清单 | uninstall.ps1:13-17、:74-105 | uninstall-service 可选 `--config` 打印同一清单（只打印不删） | 已接手 |
+| restart 脚本（stop 容忍未运行+start） | restart.ps1 全文 | 服务名 `net stop` / `net start` | 运维一句 |
+| 账户面（缺省 LocalSystem、ObjectName 专用账户）与 PATH 风险句 | install.ps1:39-49 | `--user`/`--password` 透传 CreateService；PATH 风险=部署前提④ | 已接手 |
+| 安装成功回显日志路径与排障入口 | install.ps1:172-175 | 安装成功句回显固化 binPath 与日志落点 | 已接手 |
+
+旧链清退盘点（P1-6 触点清单——v0.6.1 批处置留痕）：三 ps1 脚本=**头注退役标注保留**（保留理由=失败回滚动线依赖——原生安装失败时按脚本回滚 NSSM 形态，删除候清理族）；onboarding 模板与实况件两行、安装配置/README/接入指南 NSSM 口径行=改原生形态；生产 NSSM 服务本体=迁移窗口按迁移三步处置（先 serve 后 keeper 升级序；迁移前先 `sc qc aiteam-keeper` 读现役 ObjectName〔迁移后无处可读〕）。
 
 ## 四、编排纪律四条
 
@@ -163,8 +202,9 @@ keeper 作为无人值守编排器，行为面冻结四条纪律（权威出处�
 
 - **keeper 与 AI 自挂哨兵是什么关系？** keeper=无人值守执行端编排器（OS 常驻进程，命令族表 `keeper` 行）：对配置清单内坐标**代挂哨兵**并按消息命中拉起 headless AI 回合。管辖/未管辖分界=单一权威输入**工作区 `.aiteam/keeper-managed.json` 只读声明文件**（keeper 巡检对管辖坐标落位；AI 只认声明文件，不读 keeper.json 内部清单、不凭 status 观察判定）：文件在位且坐标四参全等=**已管辖**——零哨兵动作（禁挂/禁 `--force`/禁杀），回合由 keeper 按消息拉起；**文件缺失=未管辖（常态）**——未部署 keeper 的所有工作区常态即此态，照既有哨兵纪律自挂履职；文件在位但不可读/解析失败=**异常态**——禁 `--force` 顶替（防误顶 keeper 哨兵）+先报总控确认管辖面。过渡期**两形态并存认知**：keeper 未部署/未接管的坐标完整保留 AI 自挂旧纪律，keeper **永不顶替既有哨兵**（退让语义——已有 AI 自挂哨兵在岗时不接管不顶替）。观测语义口径：keeper 代挂坐标看板恒显在线（哨兵 ping 续期心跳）——**「在线」不再等价「AI 窗开」**；status 观察哨兵属主仅辅助参考（keeper 代挂哨兵与坐标同 session 名，人机不可辨）。
 - **keeper 做好了，原本功能保留还是要什么处理？** 共存零改动渐进迁移——见[§五](#五与原哨兵功能共存渐进迁移)：keeper 不改任何既有链路，未管辖坐标照旧，按坐标入清单/移出清单随时切换与回退。
-- **keeper 服务装好后回合一直拉不起来？** 按序核对：① `keeper-service.log` 有无启动校验诊断（配置字段问题看 §二字段表逐条对）；② 服务账户 PATH 里 node 可达（服务账户与交互账户 PATH 不同——§三部署前提④，先以演练配置单回合验证）；③ 服务是否 RUNNING 且非 STOPPED（AppExit 2=Exit：停态即配置校验失败拒起，看事件日志与 log 定位字段）；④ 频控闸（`max_runs_per_hour` 缺省 12 次/时）与并行闸（`max_concurrent` 缺省 2）是否已满。
-- **卸载 keeper 后 AI 窗不挂哨兵了？** keeper-managed.json 声明文件残留——AI 按判定表读成「已管辖→零哨兵动作」而坐标失守。跑 uninstall 脚本带 `-ConfigPath` 获逐坐标残留提醒清单，人工核对删除对应工作区的 `.aiteam/keeper-managed.json` 后，AI 即恢复自挂旧纪律。
+- **keeper 服务装好后回合一直拉不起来？** 按序核对：① `keeper-service.log`（keeper.json 同目录）有无启动校验诊断（配置字段问题看 §二字段表逐条对）；② 服务账户 PATH 里 node 可达（服务账户与交互账户 PATH 不同——§三部署前提④，先以演练配置单回合验证）；③ 服务是否 RUNNING 且非 STOPPED（对照 §三退出码映射表：SERVICE_EXIT_CODE=2 停态即配置校验失败拒起〔WIN32_EXIT_CODE=1066 服务专用码形态〕，看 log 定位字段；=1 停态即锁被占/开库失败类不自愈残留；强杀崩溃类由 RecoveryAction 递增拉起）；④ 频控闸（`max_runs_per_hour` 缺省 12 次/时）与并行闸（`max_concurrent` 缺省 2）是否已满。
+- **服务快速重启后看到一条「查岗判死——已以 --force 接管重建值守」通报？** **预期行为**：服务停机=硬终止代挂哨兵、不发注销——哨兵行按残值窗 15s 失活成死行（既有设计）；15s 内快速重启后首 tick 查岗判死走 --force 接管+一条 important 通报（1h 窗去重）。非异常工单；运维册 §三停机面句同源。
+- **卸载 keeper 后 AI 窗不挂哨兵了？** keeper-managed.json 声明文件残留——AI 按判定表读成「已管辖→零哨兵动作」而坐标失守。跑 `aiteam keeper uninstall-service --name <服务名> --config <keeper.json 绝对路径>` 获逐坐标残留提醒清单，人工核对删除对应工作区的 `.aiteam/keeper-managed.json` 后，AI 即恢复自挂旧纪律。
 
 ## 十、hook 观测层（zcode 宿主 hook，v0.5.2 Phase 1 起）
 

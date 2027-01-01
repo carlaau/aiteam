@@ -1,4 +1,7 @@
 ﻿# keeper-service-uninstall.ps1 —— aiteam keeper 服务卸载（Windows NSSM 形态）
+# 【已退役 v0.6.1】keeper 服务化已改原生 SCM 动词 aiteam keeper install-service/uninstall-service
+# （docs/keeper部署运维.md §三）——本卸载脚本不再用于新面，保留理由=失败回滚动线依赖
+# （原生安装失败时按本脚本回滚 NSSM 形态），删除候清理族。
 # 反注册 NSSM 托管的 keeper Windows 服务（安装脚本 keeper-service-install.ps1 的逆动作）。
 # 命令形对齐 README §8 serve 先例（`nssm remove aiteam confirm`）与 keeper 段
 # （`nssm remove aiteam-keeper confirm`）；卸载只删服务注册，不碰 keeper.json/库文件/工作区

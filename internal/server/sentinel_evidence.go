@@ -59,7 +59,15 @@ func classifySentinelEvidence(pid int64, hostname, startedAt string, serveHostna
 	if err != nil || started.IsZero() {
 		return evidenceResidual // started_at 不可解析=核验异常
 	}
-	if createdAt.After(started) {
+	// 秒粒度对齐比较（v0.6.0 生产校准异常根治——总控哨兵实证：pid 活+hostname 同机
+	// +ping 新鲜恒 degraded）：createdAt=纳秒精度（Windows Filetime）而 started_at=
+	// NowUTC 秒级截断（timeLayoutISO8601Z）——keeper spawn 的 watch 起跑到注册
+	// 亚秒窗内，started_at=T0（截断）而 createdAt=T0.8，createdAt.After(started)
+	// 把亚秒序倒挂误判成 pid 复用形态。双方对齐到秒粒度：创建秒>注册秒才判复用
+	// ——复用形态=跨秒以上量级（进程重启后分钟/小时级），对齐不回退拦截；亚秒
+	// 倒挂=正常形态（进程先存在才注册，同秒内创建不可能晚于注册一个整秒以上；
+	// 同秒内创建>注册仅 pid 复用恰落同秒的极小概率面，下一 ping 周期仍可判）。
+	if createdAt.Truncate(time.Second).After(started.Truncate(time.Second)) {
 		return evidenceDegraded // pid 复用形态：创建时刻晚于 started_at——真身存疑不 verified
 	}
 	return evidenceVerified // 三重全过
@@ -105,7 +113,7 @@ func (s *Server) augmentSentinelEvidence(ov *store.Overview) {
 				if mb.Sentinel == "none" {
 					continue // 无行信箱零 detail（omitempty 缺省不出键）
 				}
-				if best := strongestSentinelRow(p, col, mb, host); best != nil {
+				if best := strongestSentinelRow(p, col, mb); best != nil {
 					mb.SentinelDetail = &store.MailboxSentinelDetail{
 						Pid:        best.Pid,
 						Hostname:   best.Hostname,
@@ -121,7 +129,7 @@ func (s *Server) augmentSentinelEvidence(ov *store.Overview) {
 
 // strongestSentinelRow 同信箱最强证据代表行：遍历本项目全部会话的哨兵行，匹配
 // （栏目 code+信箱 role），按 evidenceRank 取最强、同强度取 id 最小。
-func strongestSentinelRow(p *store.ProjectOverview, col *store.ColumnOverview, mb *store.MailboxOverview, host string) *store.SessionSentinel {
+func strongestSentinelRow(p *store.ProjectOverview, col *store.ColumnOverview, mb *store.MailboxOverview) *store.SessionSentinel {
 	var best *store.SessionSentinel
 	for si := range p.Sessions {
 		se := &p.Sessions[si]

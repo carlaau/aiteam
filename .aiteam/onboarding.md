@@ -125,11 +125,11 @@ aiteam watch --project <项目code> --column <栏目号> --session <执行者C�
 1. 坐标清单配置在 keeper.json（启动必经 `--config` 显式给配置文件路径，无隐式缺省落点）：每条坐标=project/column/session/role 身份四参+工作区 cwd 映射；字段面与校验规则以 aiteam 官方仓 README 的 keeper 配置示例为准（此处只给接入口径，不重复字段规范）
 2. 配置建议（v0.5-b4 架构裁定修订）：targets 全角色形态为正路——总控/执行者/闲时窗坐标均可入管辖清单；总控坐标入清单配 role 分流模板（收发室形态：登记+轻回执+重活留痕，禁决策禁派工禁 commit 禁 merge——呈批裁决仍走人开交互窗）；闲时窗入管辖=支持组合（sleep 存活线照挂+watch 消息线归 keeper，见 idle-executor 技能分界句）
 3. 已接管坐标再开交互窗=只读观察（poll/status）或先从清单移出——禁与回合同格双消费者（一格一人既有纪律）
-   - 移出清单的声明面收敛（数组语义）：同 cwd 仍有在册坐标=该坐标声明行随下轮 tick 全量重写自然消失；该 cwd 坐标全部移出=声明文件不自动清除（写侧只核清单内 cwd），须手动删除（卸载脚本 `-ConfigPath` 可打印清单）
+   - 移出清单的声明面收敛（数组语义）：同 cwd 仍有在册坐标=该坐标声明行随下轮 tick 全量重写自然消失；该 cwd 坐标全部移出=声明文件不自动清除（写侧只核清单内 cwd），须手动删除（`aiteam keeper uninstall-service --name <服务名> --config <keeper.json 绝对路径>` 可打印清单）
 
 **给用户——keeper 服务启停**
 
-- Windows=NSSM 服务惯例（与 aiteam 官方仓 README「人类一步步配置」§8 服务自启同款命令形）；安装/卸载/重启=官方仓 scripts/keeper-service-install.ps1 / keeper-service-uninstall.ps1 / keeper-service-restart.ps1 三脚本（用法见脚本头注释）；一句话口径=安装即常驻开机自启，卸载即停
+- Windows=原生 SCM 服务（v0.6.1 起 aiteam 原生动词，NSSM 包装层已退役）；安装/卸载=`aiteam keeper install-service --name <服务名> --config <keeper.json 绝对路径>` / `aiteam keeper uninstall-service --name <服务名>`（参数面/退出码映射/迁移动线见官方仓 docs/keeper部署运维.md §三）；一句话口径=安装即常驻开机自启，卸载即停
 
 **给 AI——管辖坐标判定（自判法）**
 

@@ -93,6 +93,13 @@ type Loop struct {
 
 	mu       sync.Mutex
 	inFlight map[string]struct{} // 坐标键→在途子哨兵（spawn 起至收割止，含注册飞行期）
+
+	// wg watch 树收割计数（v0.6.1 P2-2 方案，M-47 P3-5 Unix 孤儿面顺带根治）：
+	// spawnWatch 全路径（含 spawn 失败）各计一，收割 goroutine 完成 KillTree→
+	// Wait→Release 收尾后归还；Run 在 ctx 取消后等 wg 归零才返回——「树收净」
+	// 从 Job 关闭兜底（进程退出时灭残留）升格为同步面（StopPending 排空声明把
+	// watch 树计入；前台停机等树收再返回=红线 5 显式声明的有意行为变化，非回归）。
+	wg sync.WaitGroup
 }
 
 // spawnBackoff 单坐标退避态：lastSeq=记账事件序号（同 seq 连续命中才加深）；
@@ -164,6 +171,11 @@ func (l *Loop) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			l.logger.Info("keeper 主环停机")
+			// P2-2 树收同步面（v0.6.1）：等全部在途 watch 收割 goroutine 完成
+			// KillTree→Wait→Release 才返回（Unix 孤儿面根治；Windows 由 Job 兜底
+			// 升格为显式等齐）——Run 返回=树收净，服务停机排空声明可把 watch 树
+			// 计入（候裁 a），前台停机等树收=红线 5 有意行为变化显式声明。
+			l.wg.Wait()
 			return nil
 		case <-ticker.C:
 			l.tick(ctx)
@@ -334,6 +346,10 @@ func (l *Loop) spawnWatch(ctx context.Context, t KeeperTarget, force bool) {
 	l.inFlight[key] = struct{}{}
 	l.mu.Unlock()
 
+	// P2-2 树收同步面：本函数全路径各计一（spawn 失败即时归还；成功路径由收割
+	// goroutine 在 KillTree→Wait→Release 全毕后归还）——Run 停机 wg.Wait 不漏计。
+	l.wg.Add(1)
+
 	bin := l.spawnBin
 	if bin == "" {
 		exe, err := os.Executable()
@@ -341,6 +357,7 @@ func (l *Loop) spawnWatch(ctx context.Context, t KeeperTarget, force bool) {
 			l.logger.Error("解析 keeper 自身可执行文件失败（本轮放弃挂载）",
 				"project", t.Project, "column", t.Column, "err", err)
 			l.dropInFlight(key)
+			l.wg.Done()
 			return
 		}
 		bin = exe
@@ -365,6 +382,7 @@ func (l *Loop) spawnWatch(ctx context.Context, t KeeperTarget, force bool) {
 		l.logger.Error("spawn watch 子进程失败（等下轮 tick）",
 			"project", t.Project, "column", t.Column, "session", t.Session, "role", t.Role, "err", err)
 		l.dropInFlight(key)
+		l.wg.Done()
 		return
 	}
 	l.logger.Info("watch 子进程已 spawn（同坐标代挂）",
@@ -372,6 +390,7 @@ func (l *Loop) spawnWatch(ctx context.Context, t KeeperTarget, force bool) {
 		"pid", tree.Pid(), "cmd", strings.Join(append([]string{bin}, args...), " "))
 
 	go func() {
+		defer l.wg.Done() // P2-2 树收同步面：KillTree→Wait→Release 全毕归还（Run 停机等齐）
 		waitCh := make(chan procWaitResult, 1)
 		go func() {
 			code, err := tree.Wait()
