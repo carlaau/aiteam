@@ -407,24 +407,29 @@ func runWatchCmd(ctx context.Context, args []string, serverOverride string, sigC
 	// --force（b8-W2②）显式接管：body force:true，服务端同坐标旧删新插（新 id）；
 	// 无占位时 force no-op（普通注册）。缺省不带 force 键（wire 契约：v0.1 服务端
 	// 与旧客户端零感知）。
+	// v0.6-M63 W-A T1 身份三参上报：注册 body 恒带 pid+hostname（watch 进程真身
+	// 标识——serve 侧 evidence 证据分级数据面，additive wire 键旧服务端忽略未知键
+	// 零感知）；hostname 经 osHostname seam（候裁 g：包级函数变量注入，测试替换
+	// 禁临场加 flag）。
 	intervalSet := false
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "interval" {
 			intervalSet = true
 		}
 	})
-	var regBody any
-	if intervalSet || force {
-		m := map[string]any{}
-		if intervalSet {
-			sec := (interval + time.Second - 1) / time.Second
-			m["interval_sec"] = int64(sec)
-		}
-		if force {
-			m["force"] = true
-		}
-		regBody = m
+	m := map[string]any{}
+	if intervalSet {
+		sec := (interval + time.Second - 1) / time.Second
+		m["interval_sec"] = int64(sec)
 	}
+	if force {
+		m["force"] = true
+	}
+	m["pid"] = os.Getpid()
+	if hn, herr := osHostname(); herr == nil && hn != "" {
+		m["hostname"] = hn
+	}
+	regBody := m
 	reg, created, err := registerSentinel(ctx, c, regBody)
 	if err != nil {
 		if ctx.Err() != nil {

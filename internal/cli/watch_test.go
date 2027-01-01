@@ -468,7 +468,17 @@ func TestWatchSignalTerminates(t *testing.T) {
 // 伪服务 handler 挂起至请求 ctx 断开（ctx 取消后 hc.Do 即刻失败，测试零真实等待）。
 func TestWatchSignalDuringRegister(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done() // 挂起模拟慢注册；客户端 ctx 取消即刻短路
+		// 挂起模拟慢注册；客户端 ctx 取消即刻短路。v0.6 W-A T1 注册请求体恒带
+		// pid+hostname 后，裸 <-r.Context().Done() 依赖服务端断开嗅探在 body 缓冲
+		// 未排空时不可达（check.sh 全仓并发下实测挂死 8 分钟）——读尽请求体解除
+		// 缓冲阻塞+2s 兜底收敛保证 ts.Close 必返回（客户端侧 cancel 语义不变）。
+		bodyDone := make(chan struct{})
+		go func() { _, _ = io.Copy(io.Discard, r.Body); close(bodyDone) }()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+		<-bodyDone
 	}))
 	t.Cleanup(ts.Close)
 	sigCh := make(chan os.Signal, 1)
@@ -1297,4 +1307,45 @@ func TestWatchPoll404NegativeAgeSecClamp(t *testing.T) {
 	if !strings.Contains(stderr, "现持有者=watch-new") {
 		t.Errorf("退位 stderr = %q，期望退位特判保留（含 %q）", stderr, "现持有者=watch-new")
 	}
+}
+
+// TestWatchIdentityReportBody v0.6-M63 W-A T1 wire 契约（桩面）：注册请求体恒带
+// pid+hostname（watch 进程真身标识——serve 侧 evidence 分级数据面，additive 键旧
+// 服务端零感知）；hostname seam（候裁 g）替换生效、失败回落零 hostname 键。
+func TestWatchIdentityReportBody(t *testing.T) {
+	t.Run("缺省恒带pid与hostname", func(t *testing.T) {
+		old := osHostname
+		osHostname = func() (string, error) { return "TEST-HOST", nil }
+		t.Cleanup(func() { osHostname = old })
+		ts, regBody := watchRegStubServer(t, `{"data":{"sentinel_id":7,"interval_sec":5}}`)
+		t.Cleanup(ts.Close)
+		runWantCode(t, "watch 上报 body", 5, func() int {
+			return runWatchCmd(context.Background(), regIdentityArgs(), ts.URL, nil)
+		})
+		if !strings.Contains(*regBody, `"pid":`) {
+			t.Errorf("注册请求体 = %q，期望恒带 pid 键（W-A T1）", *regBody)
+		}
+		if !strings.Contains(*regBody, `"hostname":"TEST-HOST"`) {
+			t.Errorf("注册请求体 = %q，期望带 hostname seam 值", *regBody)
+		}
+		if strings.Contains(*regBody, `"force"`) {
+			t.Errorf("缺省注册请求体 = %q，不应含 force 键", *regBody)
+		}
+	})
+	t.Run("hostname获取失败回落零键", func(t *testing.T) {
+		old := osHostname
+		osHostname = func() (string, error) { return "", context.DeadlineExceeded }
+		t.Cleanup(func() { osHostname = old })
+		ts, regBody := watchRegStubServer(t, `{"data":{"sentinel_id":7,"interval_sec":5}}`)
+		t.Cleanup(ts.Close)
+		runWantCode(t, "watch hostname 失败 body", 5, func() int {
+			return runWatchCmd(context.Background(), regIdentityArgs(), ts.URL, nil)
+		})
+		if strings.Contains(*regBody, `"hostname"`) {
+			t.Errorf("hostname 获取失败请求体 = %q，不应带 hostname 键（防错值上报）", *regBody)
+		}
+		if !strings.Contains(*regBody, `"pid":`) {
+			t.Errorf("hostname 失败请求体 = %q，pid 上报不受涉", *regBody)
+		}
+	})
 }

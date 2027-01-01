@@ -113,6 +113,15 @@ var migrations = []migration{
   bound_at        TEXT NOT NULL,
   last_used_at    TEXT NOT NULL
 )`},
+	// v0.6-M63 W-A T1 哨兵身份两列（additive 零回填，v7 绑定表后顺位）：watch 注册时
+	// 上报 pid+hostname（哨兵进程真身标识）——serve 侧 evidence 证据分级（verified/
+	// degraded/residual，任务书 W-A T2）与 keeper 查岗判死 --force 接管（P0-1 路 B）
+	// 的数据面。DEFAULT 0/''：存量行（v7 及更早注册）零回填=evidence 分级降级 residual
+	// （仅 ping 证据，现行为等价——跨机兼容红线 5「跨机形态行为等价现状=residual 显式
+	// 声明」的存量行形态）。单条迁移含两条 ALTER（modernc sqlite 多语句 Exec 已验）；
+	// 发布后整表改列不入 schema.sql——沿用 v4 起条目论证（v1 冻结基线存量库永不重跑）。
+	{8, `ALTER TABLE sentinels ADD COLUMN pid INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sentinels ADD COLUMN hostname TEXT NOT NULL DEFAULT ''`},
 }
 
 // SchemaVersion 当前 schema 最新版本号（=migrations 末条 version，版本连续 1..N）。

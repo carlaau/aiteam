@@ -138,6 +138,11 @@ func runStubWatch(mode string) {
 		os.Exit(4)
 	case "exit3":
 		os.Exit(3)
+	case "exit5":
+		// v0.6-M63 W-A T4 观测锚：M-53 退让专属码形态（活哨兵在岗退让——
+		// keeper 侧 classifyWatchExit 补观测分支的桩面）。
+		fmt.Fprintln(os.Stderr, "已有哨兵值班中——本进程退让退出（exit 5=活哨兵在岗零动作勿重挂）")
+		os.Exit(5)
 	}
 	os.Exit(1)
 }
@@ -223,6 +228,15 @@ type stubCoord struct {
 	Project, Column, Session, Role string
 }
 
+// stubNotify 通报直投记录行（W-A T4 通报观测面）。
+type stubNotify struct {
+	FromRole string // 发信身份 role 头（判死重建=坐标复用行）
+	ToRole   string // target.role（恒 controller——落 controller 格锚）
+	Level    string // 恒 important
+	Body     string
+	IsKeeper bool // UA 横切（aiteam-keeper/ 前缀——通报进程内 POST 面）
+}
+
 // stubServer 桩哨兵服务端：哨兵行活性的内存表+观测面（注册时点/status 查询时点
 // /UA/spawn 上报）。测试直操控 alive 翻转（消亡/顶替模拟）。
 type stubServer struct {
@@ -234,14 +248,23 @@ type stubServer struct {
 	spawns      []stubSpawnReport
 	statusTimes []time.Time
 	uas         []string
+	evidence    map[string]string // v0.6-M63：坐标→evidence（查岗证据操控面）
+	pending     map[string]int64  // W-C M-66：坐标→信箱 pending（退避轻查操控面）
+	pids        map[string]int64  // 坐标→哨兵行 pid
+	hostnames   map[string]string // 坐标→哨兵行 hostname
+	notifyLog   []stubNotify      // 通报观测面（POST /api/v1/messages 直投记录）
 }
 
 func newStubServer(t *testing.T) *stubServer {
 	t.Helper()
 	s := &stubServer{
-		alive:    map[string]bool{},
-		coords:   map[string]stubCoord{},
-		regTimes: map[string][]time.Time{},
+		alive:     map[string]bool{},
+		coords:    map[string]stubCoord{},
+		regTimes:  map[string][]time.Time{},
+		evidence:  map[string]string{},
+		pending:   map[string]int64{},
+		pids:      map[string]int64{},
+		hostnames: map[string]string{},
 	}
 	mux := http.NewServeMux()
 
@@ -287,20 +310,32 @@ func newStubServer(t *testing.T) *stubServer {
 			if c.Project != project || c.Column != column {
 				continue
 			}
+			sen := map[string]any{"id": 1, "role": c.Role, "alive": s.alive[key]}
+			if ev, ok := s.evidence[key]; ok {
+				sen["evidence"] = ev
+				sen["pid"] = s.pids[key]
+				sen["hostname"] = s.hostnames[key]
+			}
 			sessions = append(sessions, sessOut{
 				Project: c.Project, Column: c.Column, Name: c.Session,
-				Sentinels: []map[string]any{{
-					"id": 1, "role": c.Role, "alive": s.alive[key],
-				}},
+				Sentinels: []map[string]any{sen},
 			})
+		}
+		mailboxes := []map[string]any{}
+		for key, c := range s.coords {
+			if c.Project != project || c.Column != column {
+				continue
+			}
+			mailboxes = append(mailboxes, map[string]any{"role": c.Role, "pending": s.pending[key]})
 		}
 		s.mu.Unlock()
 		writeStubJSON(w, http.StatusOK, map[string]any{
 			"data": map[string]any{
 				"projects": []map[string]any{{
-					"code":     project,
-					"columns":  []map[string]any{{"code": column}},
-					"sessions": sessions,
+					"code":      project,
+					"columns":   []map[string]any{{"code": column}},
+					"mailboxes": mailboxes,
+					"sessions":  sessions,
 				}},
 			},
 		})
@@ -327,6 +362,77 @@ func newStubServer(t *testing.T) *stubServer {
 		_ = json.NewDecoder(r.Body).Decode(&rep)
 		s.mu.Lock()
 		s.spawns = append(s.spawns, rep)
+		s.mu.Unlock()
+		writeStubJSON(w, http.StatusOK, map[string]any{})
+	})
+
+	// POST /api/v1/messages：通报观测口（W-A T4 通报面——keeper 直投记录面，
+	// 与生产 send 端点同形不同源：桩侧只记录不落库）。
+	mux.HandleFunc("POST /api/v1/messages", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Target struct {
+				Kind   string `json:"kind"`
+				Column string `json:"column"`
+				Role   string `json:"role"`
+			} `json:"target"`
+			Level string `json:"level"`
+			Body  string `json:"body"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		s.mu.Lock()
+		s.notifyLog = append(s.notifyLog, stubNotify{
+			FromRole: r.Header.Get("X-Aiteam-Role"),
+			ToRole:   b.Target.Role,
+			Level:    b.Level,
+			Body:     b.Body,
+			IsKeeper: strings.HasPrefix(r.UserAgent(), "aiteam-keeper/"),
+		})
+		s.mu.Unlock()
+		writeStubJSON(w, http.StatusCreated, map[string]any{"seq": 1})
+	})
+
+	// POST /_test/setpending：测试直操控信箱 pending（W-C M-66 退避轻查异动面）。
+	mux.HandleFunc("POST /_test/setpending", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Project, Column, Session, Role string
+			Pending                        int64
+		}
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		key := CoordinateKey(KeeperTarget{
+			Project: b.Project, Column: b.Column, Session: b.Session, Role: b.Role,
+		})
+		s.mu.Lock()
+		s.pending[key] = b.Pending
+		s.coords[key] = stubCoord{
+			Project: b.Project, Column: b.Column, Session: b.Session, Role: b.Role,
+		}
+		s.mu.Unlock()
+		writeStubJSON(w, http.StatusOK, map[string]any{})
+	})
+
+	// POST /_test/setevidence：测试直操控查岗证据三元组（evidence/pid/hostname——
+	// W-A T4 判死分支的桩面）。
+	mux.HandleFunc("POST /_test/setevidence", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Project, Column, Session, Role string
+			Evidence                       string `json:"evidence"`
+			Pid                            int64  `json:"pid"`
+			Hostname                       string `json:"hostname"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		key := CoordinateKey(KeeperTarget{
+			Project: b.Project, Column: b.Column, Session: b.Session, Role: b.Role,
+		})
+		s.mu.Lock()
+		s.evidence[key] = b.Evidence
+		s.pids[key] = b.Pid
+		s.hostnames[key] = b.Hostname
+		if _, ok := s.alive[key]; !ok {
+			s.alive[key] = true
+		}
+		s.coords[key] = stubCoord{
+			Project: b.Project, Column: b.Column, Session: b.Session, Role: b.Role,
+		}
 		s.mu.Unlock()
 		writeStubJSON(w, http.StatusOK, map[string]any{})
 	})
@@ -413,6 +519,34 @@ func (s *stubServer) uasAll() []string {
 	return append([]string{}, s.uas...)
 }
 
+// setPending 信箱 pending 操控（W-C M-66 退避轻查异动面 helper）。
+func (s *stubServer) setPending(project, column, session, role string, pending int64) {
+	key := CoordinateKey(KeeperTarget{Project: project, Column: column, Session: session, Role: role})
+	s.mu.Lock()
+	s.pending[key] = pending
+	s.coords[key] = stubCoord{Project: project, Column: column, Session: session, Role: role}
+	s.mu.Unlock()
+}
+
+// setEvidence 查岗证据三元组操控（W-A T4 判死分支桩面 helper）。
+func (s *stubServer) setEvidence(project, column, session, role, evidence string, pid int64, hostname string) {
+	key := CoordinateKey(KeeperTarget{Project: project, Column: column, Session: session, Role: role})
+	s.mu.Lock()
+	s.evidence[key] = evidence
+	s.pids[key] = pid
+	s.hostnames[key] = hostname
+	s.alive[key] = true
+	s.coords[key] = stubCoord{Project: project, Column: column, Session: session, Role: role}
+	s.mu.Unlock()
+}
+
+// notifies 通报直投记录快照（观测面）。
+func (s *stubServer) notifies() []stubNotify {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]stubNotify{}, s.notifyLog...)
+}
+
 func (s *stubServer) setAlive(project, column, session, role string, alive bool) {
 	key := CoordinateKey(KeeperTarget{
 		Project: project, Column: column, Session: session, Role: role,
@@ -478,6 +612,7 @@ type testEnv struct {
 	loop         *Loop
 	logBuf       *syncBuffer
 	ticks        chan struct{}
+	ctx          context.Context
 	cancel       context.CancelFunc
 	hits         func() []hitCall
 	coordKey     string
@@ -488,13 +623,15 @@ type testEnv struct {
 // testEnvOpts 测试环境参数：桩模式/命中 handler/多坐标/预登记行（重复命中退避
 // 测试的 MaxEventSeqByCoordinate 前置——登记须发生在 keeper 起环收割判定之前）/
 // 起环前置活（「有活哨兵零动作」测试用——keeper 启动即首 tick，起环后置活会先
-// 产生一次 spawn）。
+// 产生一次 spawn）。noRun=true=装配不自动起环（v0.6 W-A force 测试：残值形态
+// 置位须先于首 tick 的时序面——测试手工 Run）。
 type testEnvOpts struct {
 	mode        string
 	handler     HitHandlerFunc
 	targets     []KeeperTarget
 	preRegister []store.KeeperRunInput
 	preAlive    bool
+	noRun       bool
 }
 
 func newTestEnv(t *testing.T, opts testEnvOpts) *testEnv {
@@ -590,12 +727,14 @@ func newTestEnv(t *testing.T, opts testEnvOpts) *testEnv {
 		cancel()
 		time.Sleep(150 * time.Millisecond)
 	})
-	go func() { _ = loop.Run(ctx) }()
+	if !opts.noRun {
+		go func() { _ = loop.Run(ctx) }()
+	}
 
 	coordKey := CoordinateKey(targets[0])
 	return &testEnv{
 		cfg: cfg, st: st, stub: stub, loop: loop, logBuf: logBuf,
-		ticks: ticks, cancel: cancel,
+		ticks: ticks, ctx: ctx, cancel: cancel,
 		hits: func() []hitCall {
 			hitsMu.Lock()
 			defer hitsMu.Unlock()
@@ -818,19 +957,34 @@ func TestLoopDedupBackoff(t *testing.T) {
 		t.Fatalf("重复命中（5≤5）应退避零 handler 调用，got %d 次", n)
 	}
 
-	// 下轮 tick：仍 seq=5 → 依旧退避。tick2 发出前已有退避日志同步点（收割 1 完成）。
+	// 下轮 tick（v0.6 M-66 退避生效锚）：退避期 skip=1 → 值守型 spawn 跳过
+	//（「每 tick 一轮 spawn-注册-命中-退出循环」开环收敛——第二次 spawn 不来）。
 	env.tick()
-	waitFor(t, "第二次 spawn", func() bool { return env.stub.spawnCount() == 2 })
+	waitFor(t, "退避期跳过日志", func() bool {
+		return strings.Contains(env.logBuf.String(), "退避期")
+	})
+	time.Sleep(200 * time.Millisecond) // 观测窗：退避期零 spawn（节流锚）
+	if n := env.stub.spawnCount(); n != 1 {
+		t.Fatalf("退避期应跳过值守型 spawn（M-66 开环收敛锚），实际 spawn=%d", n)
+	}
+	if n := len(env.hits()); n != 0 {
+		t.Fatalf("退避期零 handler 调用，got %d 次", n)
+	}
+
+	// tick3：skip 衰减到 0 → 第二次 spawn → 桩命中 seq=5 → 退避加深（hits=2→skip=2）。
+	env.tick()
+	waitFor(t, "第二次 spawn（skip 衰减完）", func() bool { return env.stub.spawnCount() == 2 })
+	waitFor(t, "退避加深日志", func() bool { return env.logBuf.count("无新消息") >= 2 })
 	if n := len(env.hits()); n != 0 {
 		t.Fatalf("第二次重复命中应仍退避，got %d 次 handler 调用", n)
 	}
 
-	// 新事件 seq=6 > 5 → handler 收到命中。tick3 前补收割 2 同步点（同 Test 3
-	// 纪律：spawn 计数观测点早于收割，裸发 tick 会落在在途未清窗口被正确跳过）。
-	waitFor(t, "次轮收割同步（退避日志）", func() bool { return env.logBuf.count("无新消息") >= 2 })
+	// 退避期内信箱 pending 异动（W-C M-66 方案 b 探测语义）→ 立即解除恢复即时
+	// spawn → 新事件 seq=6 > 5 → handler 收到命中（coord/hits/eventSeq 断言）。
 	t.Setenv(stubSeqEnv, "6")
+	env.stub.setPending("proj1", "col1", "s1", "executor_x", 1)
 	env.tick()
-	waitFor(t, "第三次 spawn", func() bool { return env.stub.spawnCount() == 3 })
+	waitFor(t, "退避解除即时 spawn（pending 异动锚）", func() bool { return env.stub.spawnCount() == 3 })
 	waitFor(t, "新命中 handler 调用", func() bool { return len(env.hits()) == 1 })
 
 	call := env.hits()[0]

@@ -48,7 +48,13 @@ var exeDir = func() (string, error) {
 
 // RunServe 是 `aiteam serve [--config <path>]` 子命令入口：SIGINT/SIGTERM 经
 // signal.NotifyContext 转成 ctx 取消（§9.5），与测试注入的 cancel 同构。
+// v0.6-M64 W-B T2：`install-service`/`uninstall-service` 二级动词先行分流（服务
+// 安装/卸载面——Windows-only，非 Windows 平台显式报错不静默；候裁 b=CLI 子命令
+// 形态判据：零外部文件依赖+跨机拷贝即用+运维一致性权重）。
 func RunServe(args []string) error {
+	if len(args) > 0 && (args[0] == "install-service" || args[0] == "uninstall-service") {
+		return runServeServiceCmd(args[0], args[1:])
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return serve(ctx, args, nil)
@@ -63,8 +69,13 @@ func RunServe(args []string) error {
 func serve(ctx context.Context, args []string, ready func(addr string)) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	configPath := fs.String("config", "", "配置文件路径（缺省探测 exe 同目录 aiteam-config.json，无则首跑自动生成；生成失败用内建默认）")
+	// v0.6-M64 W-B T1 服务运行形态：--service=以 Windows SCM 服务形态运行
+	// （svc.Handler——Stop/Shutdown 接既有 shutdown() 优雅停机语义；前台形态
+	// 缺省零变化）。flag 定义跨平台（帮助文本可见），处理面平台分流：
+	// 非 Windows=显式报「Windows-only 功能」（stub 定义，GOOS=linux 交叉编译过）。
+	serviceMode := fs.Bool("service", false, "以 Windows 服务形态运行（SCM svc.Handler；仅供服务控制管理器拉起，交互终端请用前台形态）")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "用法: aiteam serve [--config <路径>]")
+		fmt.Fprintln(fs.Output(), "用法: aiteam serve [--config <路径>] [--service]")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -78,6 +89,12 @@ func serve(ctx context.Context, args []string, ready func(addr string)) error {
 	// 按默认配置启动（审查 Important 1）——多余位置参数一律报用法错误（§4.7 退 2）。
 	if fs.NArg() > 0 {
 		return fmt.Errorf("%w: 无法识别的位置参数 %q", ErrUsage, fs.Args())
+	}
+	// --service 平台分流（W-B T1）：服务形态不经 signal.NotifyContext（SCM 停机
+	// 请求经 svc.ChangeRequest 转 cancel，SIGINT 面不适用服务进程）；ready 回调
+	// 报 SCM START_RUNNING。非 Windows=stub 显式报错（W-B T1 stub 行为定义）。
+	if *serviceMode {
+		return runServiceMode(ctx, fs.Args(), *configPath)
 	}
 
 	// 解析基准（序 9 部署结构拍平 W1）：exe 所在目录=部署根。服务化部署（NSSM/sc/
@@ -176,7 +193,10 @@ func serve(ctx context.Context, args []string, ready func(addr string)) error {
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		_ = st.Close()
-		return fmt.Errorf("监听 %s 失败: %w", cfg.Listen, err)
+		// v0.6-M64 W-B T3 端口占用显式化（任务书验收锚「脱管不可能再静默」）：
+		// bind 失败文案增强——报占用 pid（命令行 netstat 探测，serveLockHeldMessage
+		// netstat 先例同型零依赖，候裁 c；探测失败降级教学句不含 pid）+孤儿处置教学句。
+		return fmt.Errorf("监听 %s 失败: %w%s", cfg.Listen, err, portHeldHint(cfg.Listen))
 	}
 
 	// db 绝对路径（横幅与摘要回写共用）：解析失败回落原值不阻塞启动
@@ -268,7 +288,7 @@ func serveLockHeldMessage(lockPath, holder, cfgListen string) string {
 	if port != "" {
 		hint = fmt.Sprintf("（netstat -ano | findstr :%s）", port)
 	}
-	return fmt.Sprintf("serve 单例锁被占：本库目录已有实例在跑（%s，锁=%s）——多实例同库会互抢写入，如为残留进程请按 PID 处置%s",
+	return fmt.Sprintf("serve 单例锁被占：本库目录已有实例在跑（%s，锁=%s）——多实例同库会互抢写入，如为残留进程请按 PID 处置（taskkill /PID <pid> 后重启服务；端口占用定位%s）",
 		holderText, lockPath, hint)
 }
 

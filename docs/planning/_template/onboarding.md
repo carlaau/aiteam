@@ -112,7 +112,7 @@ aiteam watch --project <项目code> --column <栏目号> --session <执行者C�
 5. 响铃即 poll：`aiteam poll` 拉信箱后按 level 分级响应——block=立即停手处理；important=当前原子步骤完成后处理；normal=本轮干完统一处理
 6. 立即重挂：处理完毕立即重挂 watch（watch 一次性——命中即消耗，不重挂=哨兵离岗）；收到退出通知先辨退出码——exit 0=命中退出才重挂，exit 5=活哨兵在岗退让（零动作勿重挂，重挂即死循环：退让→秒退→再通知）
 7. watchdog 分工：进程级健康巡检归 aiteam 官方仓 scripts/watchdog.sh，不唤醒会话
-8. 恢复/接手场景重挂：会话压缩续接、窗口重开、接手他人会话后——第一动作=poll 核欠账 + `aiteam watch --force` 重挂，不信任既有哨兵（ping 新鲜度≠输出通道可信：旧哨兵的响铃输出随旧宿主失联=哑炮变体；挤掉它零损失）
+8. 恢复/接手场景重挂：会话压缩续接、窗口重开、接手他人会话后——第一动作=poll 核欠账 + `aiteam watch --force` 重挂，不信任既有哨兵（ping 新鲜度≠输出通道可信：旧哨兵的响铃输出随旧宿主失联=哑炮变体；挤掉它零损失）。v0.6 起 keeper 侧查真身配套：watch 注册上报 pid+hostname，status 面哨兵行带 evidence 查岗证据（verified=同机三重核对全过 / degraded=同机真身已死或 pid 复用而 ping 残值仍活 / residual=跨机或证据缺失仅 ping 证据）；keeper 对 degraded 残值行在残值窗内 --force 重建（接管残值窗最长约 45s），AI 侧纪律面不变（禁挂/禁 --force/禁杀照旧）
 9. --force 单窗单发：同坐标重挂/接管只发一次 --force——重试、双窗并行、宿主任务重启后再挂都会互相顶替（被顶替方 poll 404 退位退出，自诊断文案会指认现持有者）；watch 哨兵=静默零 token 值守正路（命中才消耗宿主），宿主定时器/CronCreate 轮询属转移通知环节的兜底形态，非必要不挂。
 10. 发信一律落信箱格：一切通讯（派工/锁令/回执/通报/问询）用 `aiteam send --to-role <角色>` 落格——唯一正路（持久兜底+哨兵可感知+板上审计异步零打扰）；宿主会话直投（SendToSession 等）仅用户明确授权才用（目标窗回合出错态会进挂起队列需用户手动放行）；`--to-session` chat 域不作发信主路（消费语义不同仅特殊定点场景）。poll 只检索不消位点——处理毕显式 `aiteam ack --seq <n>` 清账（欠账不清=哨兵重复误命中）。
 

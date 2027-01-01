@@ -61,6 +61,13 @@ type sessionListData struct {
 // B3-5 填充后 #27 共 2 条往返：ListSessions+ListSentinelsWithLiveness）。
 func (s *Server) handleSessionList(w http.ResponseWriter, r *http.Request) {
 	now := types.NowUTC() // 失联与哨兵活性共用同一判定时刻（时钟一致性）
+	// v0.6-M64 W-B T4 阈值守卫：#27 原为真裸奔面（0/负均恒 dead——任务书 T4 改述
+	// 「handlers_misc.go:74（#27）零守卫」）；补 ≤0 回退 15，同 handler_sentinels.go
+	// sentinelTimeoutSec 先例（§9.3 配置坏值不放大到端点行为）。
+	sentinelTimeout := int64(s.cfg.Watch.SentinelTimeoutSec)
+	if sentinelTimeout <= 0 {
+		sentinelTimeout = store.DefaultSentinelTimeoutSec
+	}
 	sessions, err := s.st.ListSessions(r.URL.Query().Get("project"),
 		now, s.cfg.Session.HeartbeatTimeoutSec)
 	if err != nil {
@@ -71,7 +78,7 @@ func (s *Server) handleSessionList(w http.ResponseWriter, r *http.Request) {
 	// 组内哨兵 id 升序与 #17 内嵌口径一致）；活性阈值=服务配置 sentinel_timeout_sec。
 	// 元素复用 store.SessionSentinel（#27 与 overview 内嵌同源数据——b3-spec 行 44；
 	// 与 sessionSentinelRow 两类型字段/tag 实证一致后收敛，独立 DTO 已删防两层漂移）。
-	sentinels, err := s.st.ListSentinelsWithLiveness(now, int64(s.cfg.Watch.SentinelTimeoutSec))
+	sentinels, err := s.st.ListSentinelsWithLiveness(now, sentinelTimeout)
 	if err != nil {
 		s.writeStoreError(w, err)
 		return
@@ -79,7 +86,23 @@ func (s *Server) handleSessionList(w http.ResponseWriter, r *http.Request) {
 	sentinelsBySession := make(map[int64][]store.SessionSentinel, len(sentinels))
 	for _, st := range sentinels {
 		sentinelsBySession[st.SessionID] = append(sentinelsBySession[st.SessionID],
-			store.SessionSentinel{ID: st.ID, Role: st.Role, Alive: st.Alive})
+			store.SessionSentinel{
+				ID: st.ID, Role: st.Role, Alive: st.Alive,
+				Pid: st.Pid, Hostname: st.Hostname,
+				LastPingAt: st.LastPingAt, AgeSec: st.AgeSec,
+				StartedAt: st.StartedAt,
+			})
+	}
+	// v0.6-M63 W-A T2 证据分级 augment（best-effort 查岗——与 handleStatus 同源
+	// 分类器；#27 内嵌同源数据的 additive 五键）。
+	host, herr := osHostname()
+	if herr != nil {
+		host = ""
+	}
+	for _, list := range sentinelsBySession {
+		for i := range list {
+			list[i].Evidence = classifySentinelEvidence(list[i].Pid, list[i].Hostname, list[i].StartedAt, host)
+		}
 	}
 	rows := make([]sessionRow, 0, len(sessions))
 	for _, se := range sessions {

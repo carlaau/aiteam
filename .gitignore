@@ -35,3 +35,6 @@ node_modules/
 # worktrees（AI 隔离工作区）
 .worktrees/
 .zcode/
+
+# memsearch 本地记忆索引（宿主插件运行态产物，非入库内容）
+.memsearch/

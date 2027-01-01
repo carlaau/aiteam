@@ -117,6 +117,10 @@ func Load(path string) (*ServerConfig, error) {
 // token 开启但为空拒启（B6-1——开启校验却无可用密钥=全部数据口必然 401 的错误
 // 配置，启动期拒绝优于运行期全拒）。每次启动 Load 一次后调用，不通过则拒绝启动
 // （AC17.1 配套约束）。
+// v0.6-M64 W-B T4 阈值守卫：四阈值负值启动期拒绝（真裸奔面收编——运行期兜底只
+// 挡 0 不挡负：BuildOverview 判 ==0 不挡负→负值可达恒 dead/恒 LOST；Validate
+// 拒负=启动 fail-fast，显式 0 放行走运行期兜底语义（handler_sentinels.go ≤0 回退
+// 先例），双层防线闭合）。
 func (c *ServerConfig) Validate() error {
 	if c.DB.Type != dbTypeSQLite {
 		return fmt.Errorf("db.type 一期仅 sqlite，当前为 %q", c.DB.Type)
@@ -126,6 +130,16 @@ func (c *ServerConfig) Validate() error {
 	}
 	if c.Auth.TokenEnabled && strings.TrimSpace(c.Auth.Token) == "" {
 		return errors.New("token 开启但为空：auth.token_enabled=true 时 auth.token 必填")
+	}
+	for name, v := range map[string]int{
+		"session.heartbeat_timeout_sec": c.Session.HeartbeatTimeoutSec,
+		"watch.poll_interval_sec":       c.Watch.PollIntervalSec,
+		"watch.sentinel_timeout_sec":    c.Watch.SentinelTimeoutSec,
+		"board.poll_interval_sec":       c.Board.PollIntervalSec,
+	} {
+		if v < 0 {
+			return fmt.Errorf("%s 不能为负值（当前 %d；显式 0=运行期兜底缺省）", name, v)
+		}
 	}
 	return nil
 }

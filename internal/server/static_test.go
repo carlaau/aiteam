@@ -307,6 +307,29 @@ func TestAppJsSentinelHitBadge(t *testing.T) {
 	}
 }
 
+// TestAppJsSentinelEvidenceBadge v0.6-M63 W-A T3/T4 看板资产节源码锚（b8-W3 同款
+// 源码扫描裁量）：app.js 会话行哨兵 pill 须消费 sentinels[].evidence additive——
+// degraded 显式文案「哨兵·查岗存疑」+title 教学句含 --force 重建与残值窗 45s 句
+// （keeper 启动日志同句呼应）；verified/residual 不加噪声（缺省路径文案零变化）。
+func TestAppJsSentinelEvidenceBadge(t *testing.T) {
+	h := newTestServer(t)
+	rr := doReq(t, h, http.MethodGet, "/app.js", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /app.js status = %d，期望 200", rr.Code)
+	}
+	js := rr.Body.String()
+	for _, anchor := range []string{
+		"evidence",     // additive 键消费面（T3 显式化）
+		"哨兵·查岗存疑",      // degraded 显式文案
+		"--force 重建值守", // title 教学句（keeper 行为面呼应）
+		"接管残值窗最长约 45s", // 残值窗句（T4 启动日志同句）
+	} {
+		if !strings.Contains(js, anchor) {
+			t.Errorf("app.js 缺 evidence 徽标锚 %q（W-A T3/T4 看板资产节）", anchor)
+		}
+	}
+}
+
 // bareColorRe 闸④机械判据：十六进制色值（3~8 位）或 rgb/rgba( 函数形态。
 // 与 bash 闸④ grep -nE "#[0-9a-fA-F]{3,8}|rgba?\(" style.css | grep -v -- "--"
 // 同一定义面（色值只准出现在含 -- 的变量定义行）。

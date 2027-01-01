@@ -120,13 +120,19 @@ while true; do
     continue
   fi
 
-  # 失联计数（M-54④ 两形态）：过滤态按 sessions 元素键序锚 "id"→"project"→…"alive"
-  # 逐元素匹配（[^{}]* 不跨 { }，嵌套哨兵行 alive 不计入，只数会话行自身失联）；
-  # 缺省态=原全量计数逐字节不变（含嵌套哨兵行 alive 的既有口径）。
+  # 失联计数（M-54④ 两形态 → v0.6 M-64-T5 改稳：多锚冗余+头注自认，候裁 d）。
+  # 头注自认残留风险：字面计数属 JSON 近似面（键序调整/序列化空格化即漂），脚本
+  # 环境无 python/jq 假设下零依赖倾向=双锚冗余取大，长期修法=status --json 轻解析。
+  # 主锚=通用元素锚（"id"→"project"→…→"alive" 键序锚，[^{}]* 不跨 { }——嵌套
+  # 哨兵行 alive 不计入，只数会话行自身失联；project 通配形态=过滤态同型泛化）；
+  # 副锚=字面全量计数（'"alive":false' 全量——键序漂移时的兜底计数，含嵌套行
+  # alive 的既有口径）。
   if [ -n "$PROJECT_FILTER" ]; then
     lost="$(printf '%s' "$out" | grep -oE "\"id\":[0-9]+,\"project\":\"$PROJECT_FILTER\"[^{}]*\"alive\":false" | wc -l)"
   else
-    lost="$(printf '%s' "$out" | grep -o '"alive":false' | wc -l)"
+    main="$(printf '%s' "$out" | grep -oE '"id":[0-9]+,"project":"[^"]*"[^{}]*"alive":false' | wc -l)"
+    alt="$(printf '%s' "$out" | grep -o '"alive":false' | wc -l)"
+    if [ "$main" -ge "$alt" ]; then lost="$main"; else lost="$alt"; fi
   fi
   if [ "$lost" -gt 0 ]; then
     sig="sessions-lost"

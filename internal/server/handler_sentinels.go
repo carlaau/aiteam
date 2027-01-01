@@ -75,9 +75,15 @@ type SentinelPollData struct {
 // 显式 0/负值=非法（无法表达轮询节奏），缺省=走服务配置。b8-W2：Force=true 显式
 // 接管——幂等命中时同事务旧删新插（仅活哨兵命中分支消费；未命中=既有注册路径
 // 不变，force no-op）。
+// v0.6-M63 W-A T1 身份两上报键（additive wire 面，旧客户端零感知）：Pid/Hostname=
+// watch 进程真身标识（serve 侧 evidence 证据分级数据面，任务书 W-A T1）。Pid 指针
+// 区分「缺省」（落 0=存量行语义，分级降级 residual）与显式值；负值=非法（pid 无
+// 负值形态）；Hostname 缺省空串（跨机形态行为等价现状=residual 显式声明）。
 type sentinelRegisterBody struct {
 	IntervalSec *int64 `json:"interval_sec"`
 	Force       bool   `json:"force"`
+	Pid         *int64 `json:"pid"`
+	Hostname    string `json:"hostname"`
 }
 
 // handleSentinelRegister POST /api/v1/sentinels（§2.2 #14）：身份四头定位会话与目标信箱，
@@ -182,13 +188,28 @@ func (s *Server) handleSentinelRegister(w http.ResponseWriter, r *http.Request) 
 	//     ——「谁在值班、还活着吗」的人判依据，CLI 據此打印接管指引）。诊断列随
 	//     FindAliveSentinel 单语句带出（质量审查修 1）：无二次查询，故不存在「命中
 	//     后持有者行被并发删除」的 500 竞态分支（store 层单语句原子读语义锚）。
+	// 身份两上报键生效值（W-A T1）：pid 缺省=0（存量行语义）；显式负值=400
+	// （pid 无负值形态——防御面，同 interval_sec 非正拒绝先例）。
+	var regPid int64
+	if body.Pid != nil {
+		if *body.Pid < 0 {
+			types.WriteError(w, http.StatusBadRequest, codeParamInvalid, "pid 须为非负整数")
+			return
+		}
+		regPid = *body.Pid
+	}
+	if len(body.Hostname) > 255 {
+		types.WriteError(w, http.StatusBadRequest, codeParamInvalid, "hostname 超 255 字符上限")
+		return
+	}
+
 	now := types.NowUTC()
 	if h, alive, err := s.st.FindAliveSentinel(loc.SessionID, columnID, role, now, timeout); err != nil {
 		types.WriteError(w, http.StatusInternalServerError, codeInternalError, "服务内部错误")
 		return
 	} else if alive {
 		if body.Force {
-			newID, err := s.st.TakeoverSentinel(loc.SessionID, columnID, role, now)
+			newID, err := s.st.TakeoverSentinel(loc.SessionID, columnID, role, now, regPid, body.Hostname)
 			if err != nil {
 				types.WriteError(w, http.StatusInternalServerError, codeInternalError, "服务内部错误")
 				return
@@ -205,7 +226,8 @@ func (s *Server) handleSentinelRegister(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// 无活哨兵 → upsert 注册（新插或死哨兵复活，同 id，时间列刷新——B3-T2）→ 201。
-	id, err := s.st.RegisterSentinel(loc.SessionID, columnID, role, now)
+	// 身份两列随注册落行（W-A T1——upsert 复活路径随本次注册值刷新）。
+	id, err := s.st.RegisterSentinel(loc.SessionID, columnID, role, now, regPid, body.Hostname)
 	if err != nil {
 		types.WriteError(w, http.StatusInternalServerError, codeInternalError, "服务内部错误")
 		return

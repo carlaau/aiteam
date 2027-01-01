@@ -374,3 +374,19 @@ env/`_meta` 可伪造=与现状声明面（身份四头）**同级不升不降**
 - **插件 hooks（M-59 ③随 Phase B 落地）**：装插件即带 `hooks/hooks.json`（Stop 心跳+PostToolUse 动作观测，wrapper 单文件跨平台调 `aiteam hook`）+wrapper 二进制探测链 AITEAM_BIN→~/.aiteam/aiteam(.exe)→PATH；无 aiteam 静默 exit 0 恒不阻塞宿主。**身份=绑定解析自动（用户零手编）**。生效语义=宿主启动时快照 hooks 配置——**装插件/改 hook 配置后须重启会话生效**（T0 实证配置不热加载）。
 - **单份默认身份退役（v0.5.3 Phase B 落地）**：插件 manifest mcpServers 身份四参已清除（裸 `aiteam mcp` 正路——绑定解析自动加载）；userConfig 四项（project/column/session/role）已删。**已装旧版插件升级动线=更新插件后删四项配置**（残留无害但冗余）；`aiteam_bin`/`serve_url`/`serve_token` 三键保留。
 - **M-58 P2-2 空栏缝并发双建运维条（纯文档，先例口径）**：全新空栏两个总控会话同时声明 controller 可能双建格（registry UNIQUE 冲突一个 409 一个成功——低概率高影响面）。清理动线（手工，库只读红线例外需用户授权）：`sqlite3 <库> "SELECT * FROM role_registry WHERE project_id=? AND column_id=? AND role='controller'"` 核对错建行→`DELETE FROM role_registry WHERE id=<错建行 id>`（不动 sessions/位点）；风险=操作期间声明面短暂无闸，建议停窗操作。先例=2026-12-13 本机已实操一次。
+
+## 哨兵证据分级与 keeper 查真身重建（v0.6 M-63/M-65，W-A 批）
+
+**status 字段段（`status --json` additive）**：`sessions[].sentinels[]` 元素增 `pid`/`hostname`/`last_ping_at`/`age_sec`/`evidence` 五键（`alive`/`id`/`role` 保留零变化，旧客户端忽略未知键）；信箱行 `mailboxes[]` 增 `sentinel_detail` 合并视图（同信箱多哨兵行最强证据优先 verified>degraded>residual，同强度取哨兵 id 最小；`sentinel` 三态字符串键零变化）。watchdog 等字面计数消费者不受涉（`"alive":false` 键原样）。
+
+**evidence 查岗证据三态**（serve 侧 best-effort 查岗，装配面单源）：
+
+| evidence | 判定 | 语义 |
+|---|---|---|
+| `verified` | 同机（hostname EqualFold）+pid 进程存活+进程创建时刻 ≤ started_at 三重全过 | 查岗为活——真身可信 |
+| `degraded` | 同机但 pid 已死 / pid 复用（创建时刻晚于 started_at） | ping 残值误导形态——keeper 将在残值窗内 `--force` 重建（**接管残值窗最长约 45s**：哨兵失活阈值 15s+tick 30s 量级） |
+| `residual` | 跨机 / pid 缺失（存量行）/ 核验异常 | 仅 ping 证据——行为等价现状（跨机兼容显式声明） |
+
+**keeper 查真身行为面**：keeper tick 消费 serve evidence——`degraded` 残值行→spawn 带 `--force` 接管（同 tick 至多一发三重闸）+判死重建 important 通报落 controller 格（身份=被重建坐标四参复用既有会话行）；serve 连续 3 tick 不可达→日志升级 ERROR，恢复后补发一次性 important 通报（keeper 级单通报代表身份）。通报键=坐标+1h 时间窗计数（窗内首报去重、窗满再报升级第 N 次）。keeper 启动日志明示「接管残值窗最长约 45s」。
+
+**看板资产节**：会话行哨兵 pill 在 `evidence=degraded` 时显式文案「哨兵·查岗存疑」（title 教学句含 --force 重建与残值窗句）；verified/residual 文案零变化。

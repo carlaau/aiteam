@@ -80,13 +80,25 @@ type statusWindowPhase struct {
 }
 
 // statusMailbox §2.3 信箱层（pending=direct+bus 待消费；latest=最新一条含已消费；
-// sentinel 三态 alive/dead/none）。
+// sentinel 三态 alive/dead/none）。SentinelDetail=v0.6-M63 W-A T3 additive（信箱行
+// sentinel 段合并证据视图——最强证据优先；无行信箱不出键）。
 type statusMailbox struct {
-	Role     string        `json:"role"`
-	Pending  int64         `json:"pending"`
-	Position int64         `json:"position"`
-	Latest   *statusLatest `json:"latest"`
-	Sentinel string        `json:"sentinel"`
+	Role           string                       `json:"role"`
+	Pending        int64                        `json:"pending"`
+	Position       int64                        `json:"position"`
+	Latest         *statusLatest                `json:"latest"`
+	Sentinel       string                       `json:"sentinel"`
+	SentinelDetail *statusMailboxSentinelDetail `json:"sentinel_detail,omitempty"`
+}
+
+// statusMailboxSentinelDetail 信箱行哨兵证据合并视图（与 store.MailboxSentinelDetail
+// 同构镜像——响应面变化时两侧同检；文本渲染仅消费 Evidence 的 degraded 后缀）。
+type statusMailboxSentinelDetail struct {
+	Pid        int64  `json:"pid"`
+	Hostname   string `json:"hostname"`
+	LastPingAt string `json:"last_ping_at"`
+	AgeSec     int64  `json:"age_sec"`
+	Evidence   string `json:"evidence"`
 }
 
 // statusLatest 信箱最新一条消息摘要（seq/level/created_at 三键）。
@@ -118,11 +130,17 @@ type statusSession struct {
 	Progress          *statusSessionProgress  `json:"progress,omitempty"`   // FR23 段（无上报不出键）
 }
 
-// statusSessionSentinel #27 sentinels 数组元素。
+// statusSessionSentinel #27 sentinels 数组元素。v0.6-M63 W-A T3 additive 五键
+// （JSON alive 保留零变化——evidence=serve 侧查岗分级 verified/degraded/residual）。
 type statusSessionSentinel struct {
-	ID    int64  `json:"id"`
-	Role  string `json:"role"`
-	Alive bool   `json:"alive"`
+	ID         int64  `json:"id"`
+	Role       string `json:"role"`
+	Alive      bool   `json:"alive"`
+	Pid        int64  `json:"pid"`
+	Hostname   string `json:"hostname"`
+	LastPingAt string `json:"last_ping_at"`
+	AgeSec     int64  `json:"age_sec"`
+	Evidence   string `json:"evidence"`
 }
 
 // statusSessionProgress sessions[].progress 段（stale：""=正常/stale=黄/dead=红）。
@@ -265,7 +283,7 @@ func renderGlobalLines(ov *statusData) []string {
 			for _, mb := range col.Mailboxes {
 				lines = append(lines, fmt.Sprintf("%s  %s  %s  pending=%d  pos=%d  sentinel=%s  %s",
 					p.Code, col.Code, mb.Role, mb.Pending, mb.Position,
-					statusSentinelCell(mb.Sentinel), statusWindowCell(col.Windows)))
+					statusSentinelCell(mb.Sentinel, mb.SentinelDetail), statusWindowCell(col.Windows)))
 			}
 		}
 	}
@@ -299,7 +317,7 @@ func renderColumnLines(ov *statusData, project, column string) []string {
 				}
 				lines = append(lines, fmt.Sprintf("%s  %s  %s  pending=%d  pos=%d  latest=%s  sentinel=%s  %s",
 					p.Code, col.Code, mb.Role, mb.Pending, mb.Position, latest,
-					statusSentinelCell(mb.Sentinel), statusWindowCell(col.Windows)))
+					statusSentinelCell(mb.Sentinel, mb.SentinelDetail), statusWindowCell(col.Windows)))
 			}
 		}
 	}
@@ -307,12 +325,19 @@ func renderColumnLines(ov *statusData, project, column string) []string {
 }
 
 // statusSentinelCell 哨兵列：dead 追加 * 异常标记（§4.2 `sentinel=dead*`；
-// *=异常标记图例），alive/none 原样。
-func statusSentinelCell(v string) string {
+// *=异常标记图例），alive/none 原样。v0.6-M63 W-A T3：信箱行合并证据=degraded 时
+// 加后缀「(degraded)」——仅 degraded 加缀（verified/residual 不加：缺省路径
+// residual=现行为逐字节同红线；watchdog.sh:129 字面计数兼容锚不受涉——其计数面
+// 为 --json 的 "alive":false 非本渲染）。
+func statusSentinelCell(v string, detail *statusMailboxSentinelDetail) string {
+	cell := v
 	if v == "dead" {
-		return "dead*"
+		cell = "dead*"
 	}
-	return v
+	if detail != nil && detail.Evidence == "degraded" {
+		cell += "(degraded)"
+	}
+	return cell
 }
 
 // statusWindowCell 窗标记列（§4.2 形态 STAGE:STATUS(HH:MM-HH:MM)）：status 大写

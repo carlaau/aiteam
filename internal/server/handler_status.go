@@ -98,5 +98,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		types.WriteError(w, http.StatusInternalServerError, codeInternalError, "status 聚合查询失败")
 		return
 	}
+	// v0.6-M63 W-A T2/T3 哨兵证据分级 augment（best-effort 查岗，装配面单源——
+	// store 聚合零 OS 调用；alive 主链与 sentinel 三态字符串键零触碰）。
+	s.augmentSentinelEvidence(&ov)
 	types.WriteData(w, http.StatusOK, ov)
 }

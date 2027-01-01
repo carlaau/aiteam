@@ -50,7 +50,7 @@ func TestRegisterSentinel(t *testing.T) {
 	projectID, columnID, sessionID := fixtureObservation(t, s)
 
 	// 首次注册：新 id。
-	id1, err := s.RegisterSentinel(sessionID, columnID, "executor", tsOffset(0))
+	id1, err := s.RegisterSentinel(sessionID, columnID, "executor", tsOffset(0), 0, "")
 	if err != nil {
 		t.Fatalf("首次注册失败: %v", err)
 	}
@@ -63,7 +63,7 @@ func TestRegisterSentinel(t *testing.T) {
 	}
 
 	// 重复注册（时钟推进 10s）：同 id + 两时间列刷新 + 行数不增。
-	id2, err := s.RegisterSentinel(sessionID, columnID, "executor", tsOffset(10))
+	id2, err := s.RegisterSentinel(sessionID, columnID, "executor", tsOffset(10), 0, "")
 	if err != nil {
 		t.Fatalf("重复注册失败: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestRegisterSentinel(t *testing.T) {
 	}
 
 	// 不同 role：新行新 id（UNIQUE(session_id,column_id,role) 按 role 维度分离）。
-	id3, err := s.RegisterSentinel(sessionID, columnID, "controller", tsOffset(20))
+	id3, err := s.RegisterSentinel(sessionID, columnID, "controller", tsOffset(20), 0, "")
 	if err != nil {
 		t.Fatalf("不同 role 注册失败: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestRegisterSentinelSessionMissing(t *testing.T) {
 	s := openTemp(t)
 	_, columnID, _ := fixtureObservation(t, s)
 
-	if _, err := s.RegisterSentinel(99999, columnID, "executor", tsOffset(0)); err == nil {
+	if _, err := s.RegisterSentinel(99999, columnID, "executor", tsOffset(0), 0, ""); err == nil {
 		t.Fatal("session 不存在应报错，实际成功")
 	} else if errors.Is(err, ErrSentinelNotFound) {
 		t.Errorf("session 缺失防御错误不应混用 ErrSentinelNotFound（行 id 面口径）: %v", err)
@@ -131,7 +131,7 @@ func TestPingSentinel(t *testing.T) {
 	s := openTemp(t)
 	_, columnID, sessionID := fixtureObservation(t, s)
 
-	id, err := s.RegisterSentinel(sessionID, columnID, "executor", tsOffset(0))
+	id, err := s.RegisterSentinel(sessionID, columnID, "executor", tsOffset(0), 0, "")
 	if err != nil {
 		t.Fatalf("注册失败: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestDeleteSentinel(t *testing.T) {
 	s := openTemp(t)
 	_, columnID, sessionID := fixtureObservation(t, s)
 
-	id, err := s.RegisterSentinel(sessionID, columnID, "executor", tsOffset(0))
+	id, err := s.RegisterSentinel(sessionID, columnID, "executor", tsOffset(0), 0, "")
 	if err != nil {
 		t.Fatalf("注册失败: %v", err)
 	}
@@ -337,13 +337,13 @@ func TestTakeoverSentinel(t *testing.T) {
 	s := openTemp(t)
 	_, columnID, sessionID := fixtureObservation(t, s)
 
-	oldID, err := s.RegisterSentinel(sessionID, columnID, "executor", tsOffset(0))
+	oldID, err := s.RegisterSentinel(sessionID, columnID, "executor", tsOffset(0), 0, "")
 	if err != nil {
 		t.Fatalf("注册占位哨兵失败: %v", err)
 	}
 
 	// 接管：旧删新插，新 id 新行。
-	newID, err := s.TakeoverSentinel(sessionID, columnID, "executor", tsOffset(5))
+	newID, err := s.TakeoverSentinel(sessionID, columnID, "executor", tsOffset(5), 0, "")
 	if err != nil {
 		t.Fatalf("接管失败: %v", err)
 	}
@@ -362,7 +362,7 @@ func TestTakeoverSentinel(t *testing.T) {
 	}
 
 	// 无旧行坐标（不同 role）=普通插入：DELETE 0 行不影响 INSERT。
-	plainID, err := s.TakeoverSentinel(sessionID, columnID, "controller", tsOffset(10))
+	plainID, err := s.TakeoverSentinel(sessionID, columnID, "controller", tsOffset(10), 0, "")
 	if err != nil {
 		t.Fatalf("无旧行接管失败: %v", err)
 	}
@@ -374,7 +374,7 @@ func TestTakeoverSentinel(t *testing.T) {
 	}
 
 	// session 不存在防御：不落行返回错误（INSERT...SELECT 空集同 RegisterSentinel 口径）。
-	if _, err := s.TakeoverSentinel(99999, columnID, "executor", tsOffset(15)); err == nil {
+	if _, err := s.TakeoverSentinel(99999, columnID, "executor", tsOffset(15), 0, ""); err == nil {
 		t.Fatal("session 不存在应报错，实际成功")
 	}
 }
@@ -394,7 +394,7 @@ func TestFindAliveSentinelHolderDiagnostics(t *testing.T) {
 	s := openTemp(t)
 	_, columnID, sessionID := fixtureObservation(t, s)
 
-	id, err := s.RegisterSentinel(sessionID, columnID, "executor", tsOffset(0))
+	id, err := s.RegisterSentinel(sessionID, columnID, "executor", tsOffset(0), 0, "")
 	if err != nil {
 		t.Fatalf("注册失败: %v", err)
 	}

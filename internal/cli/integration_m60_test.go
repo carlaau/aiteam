@@ -104,13 +104,30 @@ func m60Send(t *testing.T, addr string, project, column, session, role string, e
 // temp 新建库测不出，降版构造存量态）。
 func TestIntegrationM60SchemaUpgrade(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "m60-upgrade.db")
-	// 第一开至最新，随后人为降回 v6 现役态。
+	// 第一开至最新，随后人为降回 v6 现役态。v0.6-M63 起 sentinels 表须一并降回
+	// v7 形态（additive 列迁移 v8 的 ALTER 不可对已含新列的表重复执行——DROP 后
+	// 按 v1 基线重建，迁移链重开时自然补齐身份两列）。
 	s1, err := store.Open(dbPath)
 	if err != nil {
 		t.Fatalf("首开失败: %v", err)
 	}
 	if _, err := s1.DB.Exec(`DROP TABLE session_bindings`); err != nil {
 		t.Fatalf("DROP 失败: %v", err)
+	}
+	if _, err := s1.DB.Exec(`DROP TABLE sentinels`); err != nil {
+		t.Fatalf("DROP sentinels 失败: %v", err)
+	}
+	if _, err := s1.DB.Exec(`CREATE TABLE sentinels (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id   INTEGER NOT NULL REFERENCES sessions(id),
+  project_id   INTEGER NOT NULL REFERENCES projects(id),
+  column_id    INTEGER NOT NULL REFERENCES columns(id),
+  role         TEXT    NOT NULL,
+  started_at   TEXT    NOT NULL,
+  last_ping_at TEXT    NOT NULL,
+  UNIQUE (session_id, column_id, role)
+)`); err != nil {
+		t.Fatalf("按 v1 基线重建 sentinels 失败: %v", err)
 	}
 	if _, err := s1.DB.Exec(`PRAGMA user_version=6`); err != nil {
 		t.Fatalf("降版失败: %v", err)

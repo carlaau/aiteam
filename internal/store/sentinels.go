@@ -30,6 +30,13 @@ type Sentinel struct {
 	StartedAt  string // 本次值守启动时刻（upsert 复用时刷新——B3-T2）
 	LastPingAt string // 每轮 watch 循环刷新（§3.2 表 4）
 	Alive      bool   // 活性计算列：now - last_ping_at > timeout → dead；恰等边界=alive（§7.3）
+	// v0.6-M63 W-A T1 身份两列（additive 迁移 v8）：watch 注册时上报的哨兵进程
+	// 真身标识。存量行/缺省注册=0/''（evidence 分级降级 residual）；Pid/Hostname/
+	// AgeSec 为 server 层 evidence 分级与 keeper 查岗的消费面（分级计算在 server
+	// 层——store 层零 OS 调用纪律）。
+	Pid      int64  // 哨兵进程 pid（0=缺失/存量行）
+	Hostname string // 哨兵进程主机名（''=缺失/存量行）
+	AgeSec   int64  // now - last_ping_at 计算列（活性判定同源算式，T3 显式化数据面）
 }
 
 // registerSentinelSQL 注册哨兵单语句（1 条往返）：
@@ -40,11 +47,13 @@ type Sentinel struct {
 // SELECT 必须带 WHERE：SQLite 官方文档要求，规避 INSERT...SELECT...ON CONFLICT 中 ON 关键字
 // 的解析歧义（join ON vs upsert ON CONFLICT）。
 const registerSentinelSQL = `
-INSERT INTO sentinels (session_id, project_id, column_id, role, started_at, last_ping_at)
-SELECT ?, s.project_id, ?, ?, ?, ? FROM sessions s WHERE s.id = ?
+INSERT INTO sentinels (session_id, project_id, column_id, role, started_at, last_ping_at, pid, hostname)
+SELECT ?, s.project_id, ?, ?, ?, ?, ?, ? FROM sessions s WHERE s.id = ?
 ON CONFLICT(session_id, column_id, role) DO UPDATE SET
   started_at = excluded.started_at,
-  last_ping_at = excluded.last_ping_at
+  last_ping_at = excluded.last_ping_at,
+  pid = excluded.pid,
+  hostname = excluded.hostname
 RETURNING id`
 
 // RegisterSentinel 注册哨兵（§2.2 #14 数据面）：sessionID=所属会话，columnID+role=监控的
@@ -57,10 +66,12 @@ RETURNING id`
 // sql.ErrNoRows，调用方 errors.Is 可判别）。
 // now 必须为 RFC3339 带时区后缀（Z 或 ±HH:MM）形态；禁无时区本地墙钟串（SQLite 对无时区串
 // 一律按 UTC 解释，本地串会静默偏移）。
-func (s *Store) RegisterSentinel(sessionID, columnID int64, role string, now string) (int64, error) {
+// pid/hostname=v0.6-M63 W-A T1 身份两列（watch 注册请求上报，additive——缺省 0/”，
+// evidence 分级降级 residual）；upsert 复活路径随本次注册值刷新（watch 重启=新 pid）。
+func (s *Store) RegisterSentinel(sessionID, columnID int64, role string, now string, pid int64, hostname string) (int64, error) {
 	var id int64
 	err := s.DB.QueryRow(registerSentinelSQL,
-		sessionID, columnID, role, now, now, sessionID,
+		sessionID, columnID, role, now, now, pid, hostname, sessionID,
 	).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("store: 会话 %d 不存在，无法注册哨兵: %w", sessionID, sql.ErrNoRows)
@@ -168,8 +179,9 @@ func (s *Store) DeleteSentinel(id int64) error {
 // （strftime('%s','now') - strftime('%s', last_ping_at) > :sentinel_timeout），唯一偏差=
 // 'now' 字面量改绑定参数注入（时钟全注入纪律，与 B1 失联计算同口径）。输出列名 dead，Go 侧翻转存 Alive。
 const listSentinelsWithLivenessSQL = `
-SELECT id, session_id, project_id, column_id, role, started_at, last_ping_at,
-       (strftime('%s', ?) - strftime('%s', last_ping_at)) > ? AS dead
+SELECT id, session_id, project_id, column_id, role, started_at, last_ping_at, pid, hostname,
+       (strftime('%s', ?) - strftime('%s', last_ping_at)) > ? AS dead,
+       (strftime('%s', ?) - strftime('%s', last_ping_at)) AS age_sec
 FROM sentinels
 ORDER BY id`
 
@@ -180,7 +192,7 @@ ORDER BY id`
 // now 必须为 RFC3339 带时区后缀（Z 或 ±HH:MM）形态；禁无时区本地墙钟串（SQLite 对无时区串
 // 一律按 UTC 解释，本地串会静默偏移）。
 func (s *Store) ListSentinelsWithLiveness(now string, timeoutSec int64) ([]Sentinel, error) {
-	rows, err := s.DB.Query(listSentinelsWithLivenessSQL, now, timeoutSec)
+	rows, err := s.DB.Query(listSentinelsWithLivenessSQL, now, timeoutSec, now)
 	if err != nil {
 		return nil, fmt.Errorf("store: 哨兵活性查询失败: %w", err)
 	}
@@ -192,7 +204,7 @@ func (s *Store) ListSentinelsWithLiveness(now string, timeoutSec int64) ([]Senti
 			dead bool
 		)
 		if err := rows.Scan(&st.ID, &st.SessionID, &st.ProjectID, &st.ColumnID, &st.Role,
-			&st.StartedAt, &st.LastPingAt, &dead); err != nil {
+			&st.StartedAt, &st.LastPingAt, &st.Pid, &st.Hostname, &dead, &st.AgeSec); err != nil {
 			return nil, fmt.Errorf("store: 扫描哨兵行失败: %w", err)
 		}
 		st.Alive = !dead
@@ -333,8 +345,8 @@ func (s *Store) FindAliveSentinel(sessionID, columnID int64, role, now string, t
 // INSERT...SELECT 自 sessions 带出 project_id，session 不存在时空集插 0 行 →
 // RETURNING 无行 → sql.ErrNoRows（防御口径与 RegisterSentinel 同）。
 const takeoverSentinelSQL = `
-INSERT INTO sentinels (session_id, project_id, column_id, role, started_at, last_ping_at)
-SELECT ?, s.project_id, ?, ?, ?, ? FROM sessions s WHERE s.id = ?
+INSERT INTO sentinels (session_id, project_id, column_id, role, started_at, last_ping_at, pid, hostname)
+SELECT ?, s.project_id, ?, ?, ?, ?, ?, ? FROM sessions s WHERE s.id = ?
 RETURNING id`
 
 // TakeoverSentinel --force 显式接管（b8-W2 #14 force 分流数据面）：同事务 DELETE
@@ -344,7 +356,9 @@ RETURNING id`
 // （普通注册语义，force no-op 面与 handler「未命中走既有注册路径」分层一致）。
 // session 不存在（正常路径 B1 中间件保证不发生）→ 防御错误不落行。
 // now=注入时钟（RFC3339 带时区后缀形态）；started_at/last_ping_at 双写 now。
-func (s *Store) TakeoverSentinel(sessionID, columnID int64, role, now string) (int64, error) {
+// pid/hostname=v0.6-M63 W-A T1 扩列（任务书扩列清单第二处——takeover SQL 不扩则
+// 接管行恒空=永 residual，P0-1 路 B keeper force 接管语义闭环依赖本扩列）。
+func (s *Store) TakeoverSentinel(sessionID, columnID int64, role, now string, pid int64, hostname string) (int64, error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return 0, fmt.Errorf("store: 开启接管事务失败: %w", err)
@@ -359,7 +373,7 @@ func (s *Store) TakeoverSentinel(sessionID, columnID int64, role, now string) (i
 
 	var id int64
 	if err := tx.QueryRow(takeoverSentinelSQL,
-		sessionID, columnID, role, now, now, sessionID,
+		sessionID, columnID, role, now, now, pid, hostname, sessionID,
 	).Scan(&id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, fmt.Errorf("store: 会话 %d 不存在，无法接管注册哨兵: %w", sessionID, sql.ErrNoRows)

@@ -140,7 +140,7 @@ aiteam send … --to-role controller --level important --body "05 栏目完成�
                      # 组合，--bus 不支持跨项目）——发到同服务另一项目的目标角色/会话
 aiteam ack …         # 处理完推进消费位点；block 级消息须逐条 --receipt <seq> 回执——
                      # poll 只读、ack 才消费；一键=poll --ack
-aiteam watch … &     # 后台哨兵值守信箱，命中新消息即退出（退出码 0）唤醒你
+aiteam watch … &     # 后台哨兵值守信箱，命中新消息即退出（退出码 0）唤醒你；注册上报 pid+hostname，status 面哨兵行带 evidence 查岗证据（v0.6：keeper 对同机真身已死的残值行自动 --force 重建）
 # 命中行带投递面标注：HIT seq=<n> level=<l> kind=<k> target=<t>——
 # kind=direct→target=目标角色值（定向信投的格）；chat/receipt→
 # target=会话对话流；bus→target=栏目广播仅总控。哨兵响而 poll 本格
@@ -164,7 +164,7 @@ aiteam status --global …                       # 或跨项目全局总览
 
 ## 人类一步步配置
 
-从零安装到首个项目跑通的完整人类手册见 **[docs/安装配置.md](docs/安装配置.md)**：安装二进制 → 服务机配置启动 serve → 登记项目与栏目 →（可选）`aiteam init` 启用方法论 → AI 开窗自动接入（或贴[文首接入指令](#给-ai-会话的接入指令)）→ 开干——含 Web 看板详解、日常运维四件事、卸载反向清除清单、服务自启（Linux systemd / Windows NSSM·sc / macOS launchd）与操作面常见问题。keeper 无人值守执行端的部署与配置见 **[docs/keeper部署运维.md](docs/keeper部署运维.md)**。
+从零安装到首个项目跑通的完整人类手册见 **[docs/安装配置.md](docs/安装配置.md)**：安装二进制 → 服务机配置启动 serve → 登记项目与栏目 →（可选）`aiteam init` 启用方法论 → AI 开窗自动接入（或贴[文首接入指令](#给-ai-会话的接入指令)）→ 开干——含 Web 看板详解、日常运维四件事、卸载反向清除清单、服务自启（Linux systemd / Windows 原生 SCM 服务——v0.6 起 `aiteam serve install-service` 单命令自装、NSSM 包装层退役 / macOS launchd）与操作面常见问题。keeper 无人值守执行端的部署与配置见 **[docs/keeper部署运维.md](docs/keeper部署运维.md)**。
 
 ## 在你的项目里启用这套开发方法论
 

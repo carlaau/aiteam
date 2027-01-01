@@ -506,9 +506,22 @@ function buildSessionRow(p, s, genMs) {
     alive.title = txt(s.last_seen_at); // 悬停看精确心跳时刻（命中徽标 title 同款）
     main.append(alive);
   }
-  // 哨兵在挂 pill：与下方 b8 命中徽标（最近命中时刻）两语义并存不合并
-  if ((s.sentinels || []).some((sn) => sn && sn.alive === true)) {
-    main.append(el('span', 'pill pill-sentinel', '哨兵'));
+  // 哨兵在挂 pill：与下方 b8 命中徽标（最近命中时刻）两语义并存不合并。
+  // v0.6-M63 W-A T3/T4 evidence 显式化（看板资产节）：sentinels[].evidence 三态
+  // additive——degraded（同机真身死/存疑而 ping 残值仍活）时 pill 文案改
+  // 「哨兵·查岗存疑」+title 教学句（keeper 将在残值窗内 --force 重建，最长约 45s）；
+  // verified=查岗为活（文案不变）；residual=查岗证据不可用（跨机/pid 缺失——
+  // 行为等价现状，pill 文案不变不加噪声）。
+  {
+    const liveRows = (s.sentinels || []).filter((sn) => sn && sn.alive === true);
+    if (liveRows.length > 0) {
+      const degraded = liveRows.some((sn) => sn.evidence === 'degraded');
+      const pill = el('span', 'pill pill-sentinel', degraded ? '哨兵·查岗存疑' : '哨兵');
+      if (degraded) {
+        pill.title = '查岗证据=degraded（同机哨兵进程已死/pid 复用而 ping 残值仍活）——keeper 将在残值窗内 --force 重建值守（接管残值窗最长约 45s）';
+      }
+      main.append(pill);
+    }
   }
   // 未读角标（既有 .unread-badge 保留=参考基准「行首活跃蓝点」对齐项）：0 不渲染，
   // 99+ 封顶（裁量留痕：三位数挤占窄栏会话行）

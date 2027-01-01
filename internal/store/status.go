@@ -80,12 +80,27 @@ type ColumnOverview struct {
 // position=该信箱位点；latest=该信箱最新一条（含已消费，不限位点——「最新到达」非
 // 「最新未消费」）；sentinel 三态 alive/dead/none（§7.4：任一哨兵 alive→alive、
 // 有行全 dead→dead、无行→none）。
+// SentinelDetail=v0.6-M63 W-A T3 additive（信箱行 sentinel 段显式化）：同信箱多哨兵
+// 行证据合并视图（最强证据优先 verified>degraded>residual——store 装配零值 nil=
+// server augment 后有行才出键；三态 sentinel 字符串键保留零变化）。
 type MailboxOverview struct {
-	Role     string         `json:"role"`
-	Pending  int64          `json:"pending"`
-	Position int64          `json:"position"`
-	Latest   *LatestMessage `json:"latest"` // 无消息=null（键恒在）
-	Sentinel string         `json:"sentinel"`
+	Role           string                 `json:"role"`
+	Pending        int64                  `json:"pending"`
+	Position       int64                  `json:"position"`
+	Latest         *LatestMessage         `json:"latest"` // 无消息=null（键恒在）
+	Sentinel       string                 `json:"sentinel"`
+	SentinelDetail *MailboxSentinelDetail `json:"sentinel_detail,omitempty"`
+}
+
+// MailboxSentinelDetail 信箱行哨兵证据合并视图（W-A T3）：代表行=最强证据优先、
+// 同证据强度取哨兵 id 最小（稳定可测）；四数据键+evidence（server 层合并计算后
+// 填充——store 装配面只出 nil 占位）。
+type MailboxSentinelDetail struct {
+	Pid        int64  `json:"pid"`
+	Hostname   string `json:"hostname"`
+	LastPingAt string `json:"last_ping_at"`
+	AgeSec     int64  `json:"age_sec"`
+	Evidence   string `json:"evidence"`
 }
 
 // LatestMessage 信箱最新一条消息摘要（§2.3 latest 结构：seq/level/created_at 三字段）。
@@ -118,10 +133,24 @@ type SessionEntry struct {
 }
 
 // SessionSentinel #27 sentinels 数组元素（每会话哨兵 id/role/alive——b3-spec #27 行）。
+// v0.6-M63 W-A T3 additive 五键（JSON alive 保留零变化）：pid/hostname/last_ping_at/
+// age_sec 数据面由 BuildOverview 装配填（ListSentinelsWithLiveness 同源带出）；
+// evidence=server 层查岗分级结果（verified/degraded/residual——store 层零 OS 调用，
+// 装配面零值=""，server augment 后恒为三枚举之一；旧客户端忽略未知键 additive 兼容）。
+// startedAt=pid 复用核对基准（进程创建时刻 ≤ started_at），装配通道不进 JSON
+// （任务书 T3 additive 键清单不含 started_at——keeper 消费 evidence 计算结果，
+// 重复暴露行时刻面非契约）。StartedAt 导出形态=server 层 augment 消费通道
+// （跨包装配面；JSON 面不透出）。
 type SessionSentinel struct {
-	ID    int64  `json:"id"`
-	Role  string `json:"role"`
-	Alive bool   `json:"alive"`
+	ID         int64  `json:"id"`
+	Role       string `json:"role"`
+	Alive      bool   `json:"alive"`
+	Pid        int64  `json:"pid"`
+	Hostname   string `json:"hostname"`
+	LastPingAt string `json:"last_ping_at"`
+	AgeSec     int64  `json:"age_sec"`
+	Evidence   string `json:"evidence"`
+	StartedAt  string `json:"-"`
 }
 
 // BlockUnreceipted §2.3 block 未回执清单元素：target="项目code/栏目code/目标角色"。
@@ -491,6 +520,8 @@ type sessionRef struct {
 
 // applySentinels 哨兵清单二次装配（零额外查询）：mailboxes[].sentinel 三态 +
 // sessions[].sentinels 按 session 分组（超出生效范围的哨兵行丢弃）。
+// v0.6-M63 W-A T3：SessionSentinel 装配时填身份两列+last_ping_at/age_sec 数据面
+// 与 startedAt 装配通道（evidence 分类在 server 层 augment——store 零 OS 调用）。
 func applySentinels(acc map[boxKey]*mailboxAcc, sessionByID map[int64]sessionRef,
 	sentinels []Sentinel, columnByID map[int64]*columnRow, projects []ProjectOverview) {
 	boxAlive := make(map[boxKey]bool)
@@ -507,7 +538,12 @@ func applySentinels(acc map[boxKey]*mailboxAcc, sessionByID map[int64]sessionRef
 		if ref, ok := sessionByID[st.SessionID]; ok {
 			sessions := projects[ref.projIdx].Sessions
 			sessions[ref.index].Sentinels = append(sessions[ref.index].Sentinels,
-				SessionSentinel{ID: st.ID, Role: st.Role, Alive: st.Alive})
+				SessionSentinel{
+					ID: st.ID, Role: st.Role, Alive: st.Alive,
+					Pid: st.Pid, Hostname: st.Hostname,
+					LastPingAt: st.LastPingAt, AgeSec: st.AgeSec,
+					StartedAt: st.StartedAt,
+				})
 		}
 	}
 	for k, a := range acc {

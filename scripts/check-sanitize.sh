@@ -86,7 +86,12 @@ RUNTIME_MANAGED=".aiteam/keeper-managed.json"
 #    绝对路径（运行功能必需不可占位化）。find 全量扫描不辨 gitignore，对其
 #    豁免=扫界修正（运行态非入库内容），非内容豁免——入库文件仍全查。
 RUNTIME_HOOKS=".zcode/config.json"
-EXEMPT_FILES=("$SPEC_README" "$SELF_SCRIPT" "$RUNTIME_MANAGED" "$RUNTIME_HOOKS")
+# ⑤ .memsearch/ 本地记忆索引（宿主插件运行态产物）：.gitignore `.memsearch/` 已
+#    界定不入库；索引状态与会话记忆文件均落工作区真实路径（运行功能必需不可
+#    占位化）——扫界修正同③④（运行态非入库内容，整目录豁免=插件运行时增量
+#    写面），非内容豁免——入库文件仍全查。
+RUNTIME_MEMSEARCH=".memsearch/"
+EXEMPT_FILES=("$SPEC_README" "$SELF_SCRIPT" "$RUNTIME_MANAGED" "$RUNTIME_HOOKS" "$RUNTIME_MEMSEARCH")
 
 usage() {
   # 打印头注释块（自第 2 行起逐行打印 # 行，遇首个非注释代码行即止——对行号漂移免疫）
@@ -176,6 +181,16 @@ match_exact() { # $1=相对路径 $2=数组名（nameref）
   return 1
 }
 
+match_any() { # $1=相对路径 $2=数组名——全等或目录前缀（"dir/" 形态豁免整目录；
+  # 扫界修正⑤ .memsearch/ 插件运行时增量写面需要目录粒度）
+  local -n ref="$2"; local p
+  for p in "${ref[@]}"; do
+    [ "$1" = "$p" ] && return 0
+    case "$p" in */) [ "${1#"$p"}" != "$1" ] && return 0 ;; esac
+  done
+  return 1
+}
+
 HITS=0; SCANNED=0; EXEMPTED=0
 
 run_grep() { # $1=规则名 $2=ERE；对当前 $f 逐行报命中
@@ -208,7 +223,7 @@ while IFS= read -r -d '' f; do
 
   # ---- 豁免/白名单/强制扫描判定 ----
   partial_exempt=0; skip=0
-  if match_exact "$rel" EXEMPT_FILES; then
+  if match_any "$rel" EXEMPT_FILES; then
     partial_exempt=1; EXEMPTED=$((EXEMPTED+1))   # 部分豁免：条文自展示规则跳过
   elif match_prefix "$rel" FORCE_SCAN_PREFIXES; then
     :                                            # 强制扫描，优先于白名单
