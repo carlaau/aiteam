@@ -130,8 +130,9 @@ func runStubWatch(mode string) {
 		if srv != "" {
 			setAliveStub(c, srv, id, true) // 顶替者已注册接管（alive 翻真）
 		}
-		// 被顶替退位自诊断文案（watch.go :122 M-41 实况形态：含「现持有者」）。
-		fmt.Fprintln(os.Stderr, "哨兵已被后续挂载顶替（现持有者=other，最后 ping 1s 前）——本进程退位；--force 纪律=单窗单发（重试/双窗/宿主任务重启再挂会互相顶替）")
+		// 被顶替退位自诊断文案（watch.go M-41 实况形态：含「现持有者」；M-67 B4
+		// 改述后尾句=force 接管或死行换代双态，与生产 watch.go 同步）。
+		fmt.Fprintln(os.Stderr, "哨兵已被后续挂载顶替（现持有者=other，最后 ping 1s 前）——本进程退位，已让位给后继哨兵（force 接管或死行换代）")
 		os.Exit(4)
 	case "conn-error":
 		fmt.Fprintln(os.Stderr, `POST "http://127.0.0.1:1/api/v1/sentinels": dial tcp 127.0.0.1:1: connect: connection refused`)
@@ -143,6 +144,11 @@ func runStubWatch(mode string) {
 		// keeper 侧 classifyWatchExit 补观测分支的桩面）。
 		fmt.Fprintln(os.Stderr, "已有哨兵值班中——本进程退让退出（exit 5=活哨兵在岗零动作勿重挂）")
 		os.Exit(5)
+	case "exit7":
+		// M-67 T2c 观测锚：子哨兵自愈窗耗尽自证退出形态（serve 断线超窗——
+		// watch 重连循环窗耗尽退 7+stderr 语义句，keeper 侧补分支的桩面）。
+		fmt.Fprintln(os.Stderr, "exit 7=serve 不可用自愈窗耗尽（300s/30 次重试），哨兵已自证退出——已入 keeper 管辖：零动作，keeper 下轮 tick 自动补挂；未管辖坐标：先探活 serve，可达再重挂一次（普通挂；恢复/接手场景照纪律 8、9），不可达勿重挂勿循环")
+		os.Exit(7)
 	}
 	os.Exit(1)
 }
@@ -1166,6 +1172,34 @@ func TestLoopExit3Logged(t *testing.T) {
 	if !strings.Contains(env.logBuf.String(), "exit status 3") {
 		t.Fatalf("退 3 形态应记日志留痕，日志: %s", env.logBuf.String())
 	}
+}
+
+// TestLoopExit7Logged M-67 T2c 断言面：子哨兵自愈窗耗尽自证退出（exit 7）→
+// keeper 侧 Warn 留痕（exit_code+stderr 片段+「等下轮 tick 重挂」指引）不即时
+// 补挂；下轮 tick 对无活哨兵坐标自然重挂（对家主形态：keeper 管辖态子哨兵
+// 断线超窗后的自愈闭环——与 exit 5 退让的「不重挂」分界）。
+func TestLoopExit7Logged(t *testing.T) {
+	env := newTestEnv(t, testEnvOpts{mode: "exit7"})
+	waitFor(t, "首次 spawn（退 7）", func() bool { return env.stub.spawnCount() == 1 })
+	waitFor(t, "窗耗尽观测分支日志", func() bool { return env.logBuf.count("自愈窗耗尽") >= 1 })
+	log := env.logBuf.String()
+	if !strings.Contains(log, "等下轮 tick 重挂") {
+		t.Fatalf("exit 7 分支应带「等下轮 tick 重挂」指引，日志: %s", log)
+	}
+	if !strings.Contains(log, "哨兵已自证退出") {
+		t.Fatalf("exit 7 分支应带 stderr 片段留痕（自证退出语义），日志: %s", log)
+	}
+	if !strings.Contains(log, "exit_code=7") {
+		t.Fatalf("退 7 形态应记日志留痕（exit_code 字段），日志: %s", log)
+	}
+	// 不即时补挂：收割后未 tick 期间 spawn 计数不变（任何非新事件结束不即时补挂，
+	// 等 tick 统一探测——tick 间隔即天然退避）。
+	if n := env.stub.spawnCount(); n != 1 {
+		t.Fatalf("exit 7 收割后即时补挂 spawn 计数=%d，期望 1（等下轮 tick）", n)
+	}
+	// 下轮 tick：无活哨兵（exit7 桩未注册行）→ 值守型 spawn 重挂。
+	env.tick()
+	waitFor(t, "下轮 tick 重挂", func() bool { return env.stub.spawnCount() >= 2 })
 }
 
 // TestLoopTickEndDispatchRepullsQueuedRun P1-4：读信遇基础设施失败（历史接口一次性

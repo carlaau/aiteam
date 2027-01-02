@@ -13,16 +13,20 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"aiteam/internal/client"
 	"aiteam/internal/config"
 	"aiteam/internal/server"
 	"aiteam/internal/store"
+	"aiteam/internal/types"
 )
 
 // watch 命令测试（B3-6）：哨兵轮询循环。单元层走 runWatch 纯逻辑依赖注入桩
@@ -39,13 +43,14 @@ type watchStub struct {
 	onSleep    func()
 	fakeNow    time.Time
 
-	pollN     int
-	sleepN    int
-	delN      int
-	hookCalls []hookCall // b8-W1：runHook 桩捕获快照（depsWithHook 注入面）
-	order     []string   // b8-W1：hook/del 执行序（钩子在 finish 前的执行点锚）
-	out       bytes.Buffer
-	errOut    bytes.Buffer // b8-W1：钩子提示面（deps.errOut 注入）
+	pollN          int
+	sleepN         int
+	delN           int
+	sleepDurations []time.Duration // M-67：sleep 桩记录每次时长（重连退避序列 1,2,4,5,5…断言面；onSleep 可读末位同步推进 fakeNow）
+	hookCalls      []hookCall      // b8-W1：runHook 桩捕获快照（depsWithHook 注入面）
+	order          []string        // b8-W1：hook/del 执行序（钩子在 finish 前的执行点锚）
+	out            bytes.Buffer
+	errOut         bytes.Buffer // b8-W1：钩子提示面（deps.errOut 注入）
 }
 
 // deps 生成注入依赖集（ctx 必须与传给 runWatch 的同一个——sleep 桩返回其 Err()
@@ -61,8 +66,9 @@ func (s *watchStub) deps(ctx context.Context, interval, maxWait time.Duration, a
 			s.order = append(s.order, "del")
 			return nil
 		},
-		sleep: func(context.Context, time.Duration) error {
+		sleep: func(_ context.Context, d time.Duration) error {
 			s.sleepN++
+			s.sleepDurations = append(s.sleepDurations, d) // M-67：时长记录（重连退避序列断言）
 			if s.onSleep != nil {
 				s.onSleep()
 			}
@@ -73,6 +79,7 @@ func (s *watchStub) deps(ctx context.Context, interval, maxWait time.Duration, a
 		maxWait:  maxWait,
 		asJSON:   asJSON,
 		out:      &s.out,
+		errOut:   &s.errOut, // M-67：deps 注 errOut（重连 stderr 两行/退位文案桩层观测面）
 	}
 }
 
@@ -1237,15 +1244,16 @@ func TestWatchPoll404RetireMessage(t *testing.T) {
 		"现持有者=watch-new",
 		"最后 ping 3s 前",
 		"本进程退位",
-		"--force 纪律=单窗单发",
-		"互相顶替",
+		"已让位给后继哨兵（force 接管或死行换代）",
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("退位 stderr = %q，期望含 %q", stderr, want)
 		}
 	}
 	// 任务书模板一词不差锚（%s=watch-new、%d=3 渲染后全句连续出现）。
-	wantFull := "哨兵已被后续挂载顶替（现持有者=watch-new，最后 ping 3s 前）——本进程退位；--force 纪律=单窗单发（重试/双窗/宿主任务重启再挂会互相顶替）"
+	// M-67 B4 随批解冻改述：尾句「--force 纪律=单窗单发」在 v0.6.2 甲案（死行
+	// 换代）场景误导——退位成因=「force 接管或死行换代」双态。
+	wantFull := "哨兵已被后续挂载顶替（现持有者=watch-new，最后 ping 3s 前）——本进程退位，已让位给后继哨兵（force 接管或死行换代）"
 	if !strings.Contains(stderr, wantFull) {
 		t.Errorf("退位 stderr = %q，期望含完整模板 %q", stderr, wantFull)
 	}
@@ -1346,6 +1354,597 @@ func TestWatchIdentityReportBody(t *testing.T) {
 		}
 		if !strings.Contains(*regBody, `"pid":`) {
 			t.Errorf("hostname 失败请求体 = %q，pid 上报不受涉", *regBody)
+		}
+	})
+}
+
+// ───────────────────────── M-67 watch 断线自动重连自愈+exit 7 ─────────────────────────
+//
+// TDD 红笔（断言红非编译红，b8-W1 同款纪律）：重连循环/exit 7/env 通道实现落在
+// watch_reconnect.go+watch.go runWatch 分类分流——本节测试先写先跑红（桩面=watchStub
+// sleep 时长记录+deps 注 errOut 的 M-67 扩展面），实现转绿后全绿入册。
+// 单测按任务书 T3 ①~⑧ 对应；跨组件交互断言另配真 serve 集成锚（开关式代理断线
+// 幕+双进程死行换代归属幕）。
+
+// m67Unreachable 标准不可达错误桩（连接拒绝形态——Unreachable 族入重连）。
+func m67Unreachable() error {
+	return &client.UnreachableError{Err: errors.New("dial tcp 127.0.0.1:1: connect: connection refused"), ServerAddr: "http://127.0.0.1:1"}
+}
+
+// m67AdvanceOnSleep sleep 桩推进钩子：按最新一次 sleep 时长同步推进 fakeNow
+// （真实时钟语义模拟——退避序列与窗/maxWait 钳制的时间推进全走注入钟）。
+func (s *watchStub) m67AdvanceOnSleep() {
+	s.onSleep = func() {
+		if n := len(s.sleepDurations); n > 0 {
+			s.fakeNow = s.fakeNow.Add(s.sleepDurations[n-1])
+		}
+	}
+}
+
+// m67Deps 桩面装配+自愈窗注入（deps() 扩展面零签名变化，用例内改 healWindow 字段）。
+func (s *watchStub) m67Deps(ctx context.Context, interval, maxWait, healWindow time.Duration) watchDeps {
+	d := s.deps(ctx, interval, maxWait, false)
+	d.healWindow = healWindow
+	return d
+}
+
+// TestWatchReconnectBackoffAndRecover 单测①+②（任务书 T3）：Unreachable →
+// 进重连循环退避重试（序列写死 1,2,4,5,5…）→ 窗内恢复=零语义退出继续侦听；
+// stderr 两行（断线首行+恢复横幅，N=注入时钟自首次失败起时长、M=失败尝试数含
+// 首次）；恢复后命中输出面零污染（HIT 行照常+退出 0+del 恰 1 次）。
+func TestWatchReconnectBackoffAndRecover(t *testing.T) {
+	clearLookupChainEnv(t) // A4 规则③：清 env 求查找链全空（含自愈窗 env）
+	s := &watchStub{fakeNow: time.Unix(0, 0)}
+	s.m67AdvanceOnSleep()
+	s.pollScript = func(n int) ([]watchHit, error) {
+		switch {
+		case n == 1:
+			return []watchHit{}, nil // 空轮一轮（正常值守）
+		case n >= 2 && n <= 6:
+			return nil, m67Unreachable() // 5 次连续失败（首次+4 次重试失败）
+		default:
+			return []watchHit{{Seq: 900, Level: "important", Kind: "direct", TargetRole: "controller"}}, nil // 恢复即命中
+		}
+	}
+	code := runWatch(context.Background(), s.m67Deps(context.Background(), 5*time.Second, 0, 60*time.Second))
+	if code != 0 {
+		t.Fatalf("重连恢复后命中退出码 = %d，期望 0（零语义退出继续侦听后正常命中）", code)
+	}
+	// ① 退避序列：空轮 sleep 5s（interval）+ 重连退避 1,2,4,5,5（写死序列，封顶 5s）。
+	wantSleep := []time.Duration{5 * time.Second, 1 * time.Second, 2 * time.Second, 4 * time.Second, 5 * time.Second, 5 * time.Second}
+	if !reflect.DeepEqual(s.sleepDurations, wantSleep) {
+		t.Errorf("sleep 时长序列 = %v，期望 %v（空轮+退避 1,2,4,5,5）", s.sleepDurations, wantSleep)
+	}
+	// ② stderr 两行：断线首行（退避节奏+自愈窗）+ 恢复横幅（断线 17s=1+2+4+5+5，重试 5 次=失败尝试数含首次）。
+	errOut := s.errOut.String()
+	for _, want := range []string{
+		"serve 不可用——重连中（退避 1s→5s，自愈窗 1m0s）",
+		"serve 已恢复（断线 17s，重试 5 次）",
+	} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("重连 stderr = %q，期望含 %q", errOut, want)
+		}
+	}
+	// stdout 命中输出面零污染：仅 HIT 行。
+	if want := "HIT seq=900 level=important kind=direct target=controller\n"; s.out.String() != want {
+		t.Errorf("恢复后命中输出 = %q，期望恰 %q（输出面零污染）", s.out.String(), want)
+	}
+	if s.delN != 1 {
+		t.Errorf("DELETE 调用数 = %d，期望 1（命中后注销）", s.delN)
+	}
+}
+
+// TestWatchReconnect5xxReconnectable 单测①续（裁定 P2-1）：APIError 5xx（反代
+// 重启窗 502/503/504、500 瞬态）与 Unreachable 同归重连——502 后恢复照常
+// 继续侦听+两行 stderr。
+func TestWatchReconnect5xxReconnectable(t *testing.T) {
+	clearLookupChainEnv(t)
+	s := &watchStub{fakeNow: time.Unix(0, 0)}
+	s.m67AdvanceOnSleep()
+	s.pollScript = func(n int) ([]watchHit, error) {
+		switch {
+		case n == 1:
+			return []watchHit{}, nil
+		case n == 2:
+			return nil, &client.APIError{StatusCode: 502, Code: "internal_error", Message: "模拟反代重启窗"}
+		default:
+			return []watchHit{{Seq: 901, Level: "normal", Kind: "direct", TargetRole: "controller"}}, nil
+		}
+	}
+	code := runWatch(context.Background(), s.m67Deps(context.Background(), 5*time.Second, 0, 60*time.Second))
+	if code != 0 {
+		t.Fatalf("5xx 重连恢复后命中退出码 = %d，期望 0", code)
+	}
+	errOut := s.errOut.String()
+	if !strings.Contains(errOut, "serve 不可用——重连中") {
+		t.Errorf("5xx 重连 stderr = %q，期望含断线首行", errOut)
+	}
+	if !strings.Contains(errOut, "serve 已恢复（断线 ") {
+		t.Errorf("5xx 重连 stderr = %q，期望含恢复横幅", errOut)
+	}
+	if want := []time.Duration{5 * time.Second, 1 * time.Second}; !reflect.DeepEqual(s.sleepDurations, want) {
+		t.Errorf("5xx 退避 sleep = %v，期望 [5s 1s]", s.sleepDurations)
+	}
+}
+
+// TestWatchReconnectFirst404Retires 单测③（裁定 B1/B3）：重连后第一个成功响应
+// 若为 404 sentinel_not_found → 走退位退 4，不打恢复横幅；holder 有/无两态
+// （holder 仅在后继行仍活时附——无 holder 裸 404 → fail 透传同退 4）。
+func TestWatchReconnectFirst404Retires(t *testing.T) {
+	clearLookupChainEnv(t)
+	t.Run("重连后 404 带 holder=退位退 4 不打恢复横幅", func(t *testing.T) {
+		s := &watchStub{fakeNow: time.Unix(0, 0)}
+		s.m67AdvanceOnSleep()
+		s.pollScript = func(n int) ([]watchHit, error) {
+			switch {
+			case n == 1:
+				return []watchHit{}, nil
+			case n == 2:
+				return nil, m67Unreachable()
+			default:
+				return nil, &client.APIError{StatusCode: 404, Code: "sentinel_not_found", Message: "哨兵不存在或已注销",
+					Holder: &types.HolderInfo{Session: "watch-b", LastPingAt: "2026-10-02T13:00:00Z", AgeSec: 2}}
+			}
+		}
+		code := runWatch(context.Background(), s.m67Deps(context.Background(), 5*time.Second, 0, 60*time.Second))
+		if code != 4 {
+			t.Fatalf("重连后 404 带 holder 退出码 = %d，期望 4（退位）", code)
+		}
+		errOut := s.errOut.String()
+		if !strings.Contains(errOut, "哨兵已被后续挂载顶替") || !strings.Contains(errOut, "现持有者=watch-b") {
+			t.Errorf("退位 stderr = %q，期望含退位文案（现持有者）", errOut)
+		}
+		if strings.Contains(errOut, "serve 已恢复") {
+			t.Errorf("重连后 404 退位 stderr = %q，不应打恢复横幅（B3）", errOut)
+		}
+		if s.delN != 0 {
+			t.Errorf("退位 DELETE 调用数 = %d，期望 0（哨兵在别人手里，注销是破坏行为）", s.delN)
+		}
+	})
+	t.Run("重连后 404 无 holder=裸 404 退 4 不打恢复横幅", func(t *testing.T) {
+		s := &watchStub{fakeNow: time.Unix(0, 0)}
+		s.m67AdvanceOnSleep()
+		s.pollScript = func(n int) ([]watchHit, error) {
+			switch {
+			case n == 1:
+				return []watchHit{}, nil
+			case n == 2:
+				return nil, m67Unreachable()
+			default:
+				return nil, &client.APIError{StatusCode: 404, Code: "sentinel_not_found", Message: "哨兵不存在或已注销"}
+			}
+		}
+		code := runWatch(context.Background(), s.m67Deps(context.Background(), 5*time.Second, 0, 60*time.Second))
+		if code != 4 {
+			t.Fatalf("重连后裸 404 退出码 = %d，期望 4（fail 透传——fail 输出面=包级 os.Stderr，桩层不重复断言）", code)
+		}
+		if strings.Contains(s.errOut.String(), "serve 已恢复") {
+			t.Errorf("裸 404 stderr = %q，不应打恢复横幅", s.errOut.String())
+		}
+	})
+}
+
+// TestWatchReconnectWindowExhaustedExit7 单测④：窗耗尽 → 先落 stderr 文案
+// （exit 7 语义句：含码字面、管辖分叉在前、无 --force）、再尽力 del → exit 7；
+// 退避步长对剩余窗钳制（末步 5s 钳为剩余 3s）。时序：空轮 5s → 首败 t=5s →
+// 退避 1,2,4 后 t=12s（未耗尽）→ 末步钳 3s → t=15s 窗 10s 耗尽（10s/4 次重试）。
+func TestWatchReconnectWindowExhaustedExit7(t *testing.T) {
+	clearLookupChainEnv(t)
+	s := &watchStub{fakeNow: time.Unix(0, 0)}
+	s.m67AdvanceOnSleep()
+	s.pollScript = func(n int) ([]watchHit, error) {
+		if n == 1 {
+			return []watchHit{}, nil
+		}
+		return nil, m67Unreachable() // 恒不可达 → 窗耗尽
+	}
+	var delSeenExit7Text bool // del 桩观测：文案先于 del（先文案后 del 时序锚）
+	d := s.m67Deps(context.Background(), 5*time.Second, 0, 10*time.Second)
+	d.del = func(context.Context) error {
+		s.delN++
+		s.order = append(s.order, "del")
+		delSeenExit7Text = strings.Contains(s.errOut.String(), "exit 7=")
+		return nil
+	}
+	code := runWatch(context.Background(), d)
+	if code != 7 {
+		t.Fatalf("窗耗尽退出码 = %d，期望 7（自证退出新码）", code)
+	}
+	errOut := s.errOut.String()
+	for _, want := range []string{
+		"exit 7=",          // 码字面
+		"自愈窗耗尽（10s/4 次重试）", // N/M 写死（N=窗耗尽时刻-首次失败=15-5s，M=失败尝试数含首次）
+		"哨兵已自证退出",          // 语义句
+		"已入 keeper 管辖：零动作，keeper 下轮 tick 自动补挂", // 管辖分叉在前（前半句）
+		"未管辖坐标：先探活 serve，可达再重挂一次",              // 后半句
+		"不可达勿重挂勿循环",                            // 循环防线句
+	} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("exit 7 文案 = %q，期望含 %q", errOut, want)
+		}
+	}
+	if strings.Contains(errOut, "--force") {
+		t.Errorf("exit 7 文案 = %q，不应含 --force（裁定 d：去 --force）", errOut)
+	}
+	if !delSeenExit7Text {
+		t.Error("窗耗尽路径 del 先于文案落 stderr（时序反了——任务书 T1.4 先文案后 del）")
+	}
+	if s.delN != 1 {
+		t.Errorf("窗耗尽 DELETE 调用数 = %d，期望 1（尽力注销）", s.delN)
+	}
+	// 步长钳制锚：[5s 空轮, 1, 2, 4, 3（5s 钳剩余窗）]。
+	wantSleep := []time.Duration{5 * time.Second, 1 * time.Second, 2 * time.Second, 4 * time.Second, 3 * time.Second}
+	if !reflect.DeepEqual(s.sleepDurations, wantSleep) {
+		t.Errorf("窗耗尽 sleep 时长序列 = %v，期望 %v（末步对剩余窗钳制）", s.sleepDurations, wantSleep)
+	}
+}
+
+// TestWatchReconnectExit7SignalClosedAtSeven 单测④续（B6/5.3）：窗耗尽判定
+// 成立后到达的信号以 7 收口——del 收尾期间收 SIGTERM（cancel ctx）不落 6。
+func TestWatchReconnectExit7SignalClosedAtSeven(t *testing.T) {
+	clearLookupChainEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &watchStub{fakeNow: time.Unix(0, 0)}
+	s.m67AdvanceOnSleep()
+	s.pollScript = func(n int) ([]watchHit, error) {
+		if n == 1 {
+			return []watchHit{}, nil
+		}
+		return nil, m67Unreachable()
+	}
+	d := s.m67Deps(ctx, 5*time.Second, 0, 10*time.Second)
+	d.del = func(context.Context) error {
+		s.delN++
+		s.order = append(s.order, "del")
+		cancel() // 窗耗尽判定成立后、del 期间信号到达
+		return nil
+	}
+	if code := runWatch(ctx, d); code != 7 {
+		t.Fatalf("窗耗尽后信号收口退出码 = %d，期望 7（B6：判定成立后到达的信号以 7 收口）", code)
+	}
+	if s.delN != 1 {
+		t.Errorf("信号收口路径 DELETE = %d，期望 1（finish 走 WithoutCancel，del 照发）", s.delN)
+	}
+}
+
+// TestWatchReconnectNonReconnectableErrors 单测⑥：APIError 非 5xx（4xx/3xx）、
+// 未知错误、2xx 非 JSON → 照旧 fail 透传（4/4/1/1），零重试零退避零重连首行。
+func TestWatchReconnectNonReconnectableErrors(t *testing.T) {
+	clearLookupChainEnv(t)
+	cases := []struct {
+		name     string
+		err      error
+		wantCode int
+	}{
+		{"4xx 照旧退 4", &client.APIError{StatusCode: 400, Code: "param_invalid", Message: "参数错"}, 4},
+		{"408 瞬态 4xx 默认不入重连", &client.APIError{StatusCode: 408, Message: "timeout"}, 4},
+		{"429 瞬态 4xx 默认不入重连", &client.APIError{StatusCode: 429, Message: "too many"}, 4},
+		{"3xx 重定向照旧退 4", &client.APIError{StatusCode: 302, Message: "found"}, 4},
+		{"未知错误照旧退 1", errors.New("意外失败"), 1},
+		{"2xx 非 JSON 照旧退 1", fmt.Errorf("响应解析失败（HTTP 200）: %w", errors.New("invalid character")), 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &watchStub{fakeNow: time.Unix(0, 0)}
+			s.m67AdvanceOnSleep()
+			s.pollScript = func(n int) ([]watchHit, error) {
+				if n == 1 {
+					return []watchHit{}, nil
+				}
+				return nil, tc.err
+			}
+			code := runWatch(context.Background(), s.m67Deps(context.Background(), 5*time.Second, 0, 60*time.Second))
+			if code != tc.wantCode {
+				t.Fatalf("%s 退出码 = %d，期望 %d（fail 照旧不入重连）", tc.name, code, tc.wantCode)
+			}
+			if errOut := s.errOut.String(); strings.Contains(errOut, "重连中") {
+				t.Errorf("%s stderr = %q，不应进入重连（矩阵候裁 c/B2）", tc.name, errOut)
+			}
+			if want := []time.Duration{5 * time.Second}; !reflect.DeepEqual(s.sleepDurations, want) {
+				t.Errorf("%s sleep 序列 = %v，期望仅空轮 [5s]（零退避）", tc.name, s.sleepDurations)
+			}
+			if s.pollN != 2 {
+				t.Errorf("%s poll 次数 = %d，期望 2（一次失败即退出零重试）", tc.name, s.pollN)
+			}
+		})
+	}
+}
+
+// TestWatchReconnectMaxWaitDeadline 单测⑦（候裁 f 写死）：maxWait 重连途中到点
+// → 退 6+stderr 声明句+到点即退 6 不再发请求（退避步长对剩余 maxWait 钳制）。
+// 时序：maxWait=6s；空轮 sleep 5s（t=5）→ poll 失败（未到点进重连）→ 退避 1s
+// 钳剩余 maxWait=1s → t=6 到点 → 退 6+声明句（poll 不再发第三次）。
+func TestWatchReconnectMaxWaitDeadline(t *testing.T) {
+	clearLookupChainEnv(t)
+	s := &watchStub{fakeNow: time.Unix(0, 0)}
+	s.m67AdvanceOnSleep()
+	s.pollScript = func(n int) ([]watchHit, error) {
+		if n == 1 {
+			return []watchHit{}, nil
+		}
+		return nil, m67Unreachable()
+	}
+	code := runWatch(context.Background(), s.m67Deps(context.Background(), 5*time.Second, 6*time.Second, 10*time.Minute))
+	if code != 6 {
+		t.Fatalf("重连途中 maxWait 到点退出码 = %d，期望 6", code)
+	}
+	errOut := s.errOut.String()
+	if !strings.Contains(errOut, "到点时断线中，本码不代表窗内无新信") {
+		t.Errorf("到点声明句 stderr = %q，期望含 P2-3 声明句", errOut)
+	}
+	if !strings.Contains(errOut, "serve 不可用——重连中") {
+		t.Errorf("到点声明 stderr = %q，期望含断线首行（进过重连态）", errOut)
+	}
+	if s.pollN != 2 {
+		t.Errorf("poll 次数 = %d，期望 2（到点即退 6 不再发请求）", s.pollN)
+	}
+	if want := []time.Duration{5 * time.Second, 1 * time.Second}; !reflect.DeepEqual(s.sleepDurations, want) {
+		t.Errorf("maxWait 钳制 sleep 序列 = %v，期望 %v（退避 1s 对剩余 maxWait 恰钳 1s）", s.sleepDurations, want)
+	}
+	if s.delN != 1 {
+		t.Errorf("到点收尾 DELETE = %d，期望 1", s.delN)
+	}
+}
+
+// TestResolveWatchHealWindow 单测⑧（A4 四规则③）：env 空 → 包级变量；env
+// 非空覆盖包级变量；非法值（裸数字/大写 M/0/负值/乱串）→ ErrUsage（规则②）。
+func TestResolveWatchHealWindow(t *testing.T) {
+	orig := watchHealWindow
+	t.Cleanup(func() { watchHealWindow = orig })
+	watchHealWindow = 5 * time.Minute
+	t.Setenv(envWatchHealWindow, "")
+	if got, err := resolveWatchHealWindow(); err != nil || got != 5*time.Minute {
+		t.Errorf("env 空 = (%v, %v)，期望包级变量 (5m, nil)", got, err)
+	}
+	t.Setenv(envWatchHealWindow, "90s")
+	if got, err := resolveWatchHealWindow(); err != nil || got != 90*time.Second {
+		t.Errorf("env=90s = (%v, %v)，期望 env 覆盖包级变量 (90s, nil)", got, err)
+	}
+	for _, bad := range []string{"600", "10M", "0", "0s", "-1s", "abc"} {
+		t.Setenv(envWatchHealWindow, bad)
+		_, err := resolveWatchHealWindow()
+		if !errors.Is(err, ErrUsage) {
+			t.Errorf("env=%q 期望 ErrUsage 用法错，got %v", bad, err)
+		} else if !strings.Contains(err.Error(), envWatchHealWindow) {
+			t.Errorf("env=%q 错误文案 %q 期望点名变量名 %s", bad, err.Error(), envWatchHealWindow)
+		}
+	}
+}
+
+// TestWatchHealWindowEnvInvalidUsage 单测⑧集成面（规则②）：非法 env 值 →
+// runWatchCmd 退 2（用法错先于注册请求——serverOverride 指关闭端口，误发请求
+// 将得退 3，实测 2 即证明本地拦截+fail-fast 注册期不走自愈窗）。
+func TestWatchHealWindowEnvInvalidUsage(t *testing.T) {
+	dead := closedServerAddr(t)
+	t.Setenv(envWatchHealWindow, "600") // 裸数字非法
+	_, stderr := runWantCode(t, "watch env 裸数字", 2, func() int {
+		return runWatchCmd(context.Background(), regIdentityArgs(), dead, nil)
+	})
+	if !strings.Contains(stderr, "AITEAM_WATCH_HEAL_WINDOW") {
+		t.Errorf("非法 env stderr = %q，期望点名 AITEAM_WATCH_HEAL_WINDOW", stderr)
+	}
+	if !strings.Contains(stderr, "时长") {
+		t.Errorf("非法 env stderr = %q，期望含时长字面教学句", stderr)
+	}
+}
+
+// ───────────────────────── M-67 真 serve 集成锚 ─────────────────────────
+
+// injectWatchClock types.NowUTC 包级注入点替换（handler_sentinels_test.go
+// injectFixedClock 先例——serve 侧活性判定的注入钟；测试 cwd=cli 包，跨包替换
+// 同一注入变量）。
+func injectWatchClock(t *testing.T, at string) {
+	t.Helper()
+	orig := types.NowUTC
+	types.NowUTC = func() string { return at }
+	t.Cleanup(func() { types.NowUTC = orig })
+}
+
+// TestWatchIntegrationReconnectProxy 集成锚（验收①自动化）：开关式代理断线
+// （502 形态）+断线期插消息+恢复断言 HIT 送达——真 serve+真 runWatchCmd 全链。
+// serve 视角：watch 失联期间消息照常入库，恢复后首个 poll 即命中（消息不丢）。
+func TestWatchIntegrationReconnectProxy(t *testing.T) {
+	clearLookupChainEnv(t)
+	t.Setenv(envWatchHealWindow, "60s") // 行内 env 通道（真机验收同款形态）
+	pollHits := new(int)
+	st, addr, _ := startWatchTestServer(t, pollHits)
+	projID, colID := locateGuideMailboxIDs(t, st)
+
+	var gate atomic.Bool
+	gate.Store(true)
+	target, err := url.Parse(addr)
+	if err != nil {
+		t.Fatalf("解析真 server 地址失败: %v", err)
+	}
+	rp := httputil.NewSingleHostReverseProxy(target)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !gate.Load() {
+			// 断线形态=反代重启窗 502（APIError 5xx 归入重连，裁定 P2-1）。
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":{"code":"internal_error","message":"集成锚模拟反代重启窗 502"}}`))
+			return
+		}
+		rp.ServeHTTP(w, r)
+	}))
+	t.Cleanup(proxy.Close)
+
+	var code int
+	var seq int64
+	stdout, stderr := captureStdoutStderr(t, func() {
+		codeCh := make(chan int, 1)
+		go func() {
+			codeCh <- runWatchCmd(context.Background(), append(regIdentityArgs(), "--interval", "100ms"), proxy.URL, nil)
+		}()
+		// 等 watch 注册完成+首轮 poll 真到达 serve（gate 开——注册响应已回客户端）。
+		deadline := time.Now().Add(3 * time.Second)
+		for *pollHits == 0 {
+			if time.Now().After(deadline) {
+				t.Error("watch 首轮 poll 3s 未到达 serve")
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		// 断线：gate 关（watch 侧 poll 全 502 → 进重连态）。
+		gate.Store(false)
+		// 断线期插消息（serve 库直插——消息在服务端，watch 只是消费者）。
+		seq = insertWatchMailboxMessage(t, st, projID, colID, regAuthRole, "important")
+		// 重连退避真实跑一轮（1s 起倍增——2.5s 覆盖至少两次失败重试）。
+		time.Sleep(2500 * time.Millisecond)
+		// 恢复：gate 开 → watch 重连成功恢复侦听 → 首个 poll 命中断线期消息。
+		gate.Store(true)
+		select {
+		case code = <-codeCh:
+		case <-time.After(10 * time.Second):
+			t.Error("watch 恢复后 10s 未命中退出")
+		}
+	})
+	if code != 0 {
+		t.Fatalf("集成锚 watch 退出码 = %d（stderr: %q），期望 0（窗内自愈命中）", code, stderr)
+	}
+	if want := fmt.Sprintf("HIT seq=%d level=important kind=direct target=%s", seq, regAuthRole); !strings.Contains(stdout, want) {
+		t.Errorf("恢复后 stdout = %q，期望含 %q（断线期消息恢复后命中送达）", stdout, want)
+	}
+	for _, want := range []string{"serve 不可用——重连中", "serve 已恢复（断线 "} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("集成锚 stderr = %q，期望含 %q", stderr, want)
+		}
+	}
+	assertNoSentinelRows(t, st)
+}
+
+// TestWatchIntegrationDeadRowTakeover 集成锚（甲案归属/验收③自动化）：真 serve
+// 双进程——原进程经开关代理失联（重连窗内）→ 拨钟越失活阈值（types.NowUTC
+// 注入不必真等，先例 handler_sentinels_test.go:53-58）→ 行 dead → 补挂者直连
+// 注册=TakeoverSentinel 死行换代新 id → 原进程重连后 poll 旧 id 必得 404 退 4
+// 让位；holder 有（后继行活）/无（后继已亡注销）两态全覆盖（B1）。
+func TestWatchIntegrationDeadRowTakeover(t *testing.T) {
+	clearLookupChainEnv(t)
+	t.Setenv(envWatchHealWindow, "60s")
+
+	// m67TakeoverLeg 单段动线：接管型 runWatchCmd 输出混流进同一捕获面（值守静默
+	// 零输出——捕获 stderr 全部内容属原进程重连/退位文案），观测面=库内行数+退出码。
+	m67TakeoverLeg := func(t *testing.T, holderAlive bool) (codeA int, stderrAll string) {
+		pollHits := new(int)
+		_, addr, _ := startWatchTestServer(t, pollHits)
+
+		var gate atomic.Bool
+		gate.Store(true)
+		target, err := url.Parse(addr)
+		if err != nil {
+			t.Fatalf("解析真 server 地址失败: %v", err)
+		}
+		rp := httputil.NewSingleHostReverseProxy(target)
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !gate.Load() {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte(`{"error":{"code":"internal_error","message":"归属锚模拟反代断线 502"}}`))
+				return
+			}
+			rp.ServeHTTP(w, r)
+		}))
+		t.Cleanup(proxy.Close)
+
+		injectWatchClock(t, "2026-10-02T14:00:00Z")
+		waitFor := func(desc string, cond func() bool) {
+			t.Helper()
+			deadline := time.Now().Add(3 * time.Second)
+			for !cond() {
+				if time.Now().After(deadline) {
+					t.Fatalf("%s 3s 未达成", desc)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+
+		stdout, stderr := captureStdoutStderr(t, func() {
+			// 原进程 A：经代理注册+驻留值守。
+			codeACh := make(chan int, 1)
+			go func() {
+				codeACh <- runWatchCmd(context.Background(), append(regIdentityArgs(), "--interval", "100ms"), proxy.URL, nil)
+			}()
+			waitFor("原进程首轮 poll 到达", func() bool { return *pollHits >= 1 })
+
+			// A 失联（gate 关 → poll 502 进重连态）+拨钟 +16s：serve 判 A 行 dead。
+			gate.Store(false)
+			injectWatchClock(t, "2026-10-02T14:00:16Z")
+
+			// 补挂者 B：直连同坐标注册——无活哨兵分支=TakeoverSentinel 死行换代。
+			// holderAlive=true：B 驻留值守（B 行活 → A 恢复后 404 带 holder）。
+			// holderAlive=false：B --max-wait 300ms 到点注销自己的行后退出
+			//   （后继已亡 → A 恢复后 404 不带 holder）。
+			bArgs := append(regIdentityArgs(), "--interval", "100ms")
+			if !holderAlive {
+				bArgs = append(bArgs, "--max-wait", "300ms")
+			}
+			sigB := make(chan os.Signal, 1) // B 的测试信号注入面（holder 态收尾停 B 用）
+			codeBCh := make(chan int, 1)
+			go func() {
+				codeBCh <- runWatchCmd(context.Background(), bArgs, addr, sigB)
+			}()
+			waitFor("补挂者首轮 poll 到达", func() bool { return *pollHits >= 2 })
+			if !holderAlive {
+				// 等 B 注销行后退出（后继已亡态就位）。
+				select {
+				case <-codeBCh:
+				case <-time.After(5 * time.Second):
+					t.Fatal("补挂者 max-wait 5s 未退出")
+				}
+			}
+
+			// A 恢复连接 → 重连成功 → 下一轮 poll 旧 id → 404（带/不带 holder）→ 退 4。
+			gate.Store(true)
+			select {
+			case codeA = <-codeACh:
+			case <-time.After(10 * time.Second):
+				t.Fatal("原进程恢复后 10s 未退出")
+			}
+
+			// holderAlive 态收尾：停驻留的 B（信号注入收尾退 6——哨兵行注销，
+			// goroutine 干净收场不泄漏）。
+			if holderAlive {
+				sigB <- syscall.SIGTERM
+				select {
+				case <-codeBCh:
+				case <-time.After(5 * time.Second):
+					t.Error("驻留补挂者收尾 5s 未退出（泄漏观察）")
+				}
+			}
+		})
+		_ = stdout
+		stderrAll = stderr
+		return codeA, stderrAll
+	}
+
+	t.Run("holder 有（后继行活）", func(t *testing.T) {
+		code, stderrAll := m67TakeoverLeg(t, true)
+		if code != 4 {
+			t.Fatalf("原进程退出码 = %d，期望 4（死行换代后退位让位）", code)
+		}
+		for _, want := range []string{"哨兵已被后续挂载顶替", "现持有者=", "已让位给后继哨兵（force 接管或死行换代）"} {
+			if !strings.Contains(stderrAll, want) {
+				t.Errorf("退位 stderr = %q，期望含 %q", stderrAll, want)
+			}
+		}
+		if strings.Contains(stderrAll, "serve 已恢复") {
+			t.Errorf("退位 stderr = %q，重连后首响应 404 不应打恢复横幅（B3）", stderrAll)
+		}
+	})
+	t.Run("holder 无（后继已亡注销）", func(t *testing.T) {
+		code, stderrAll := m67TakeoverLeg(t, false)
+		if code != 4 {
+			t.Fatalf("原进程退出码 = %d，期望 4（裸 404 fail 透传）", code)
+		}
+		if !strings.Contains(stderrAll, "ERROR:") {
+			t.Errorf("裸 404 stderr = %q，期望含 ERROR: 透传形状", stderrAll)
+		}
+		if strings.Contains(stderrAll, "现持有者") {
+			t.Errorf("裸 404 stderr = %q，无后继活行不应附 holder（B1）", stderrAll)
+		}
+		if strings.Contains(stderrAll, "serve 已恢复") {
+			t.Errorf("裸 404 stderr = %q，不应打恢复横幅（B3）", stderrAll)
 		}
 	})
 }

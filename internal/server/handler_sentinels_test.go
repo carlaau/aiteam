@@ -354,24 +354,30 @@ func TestSentinelRegister(t *testing.T) {
 	rr = doReqWithHeaders(t, h, http.MethodPost, "/api/v1/sentinels", nil, noRole)
 	wantErrBody(t, rr, http.StatusBadRequest, "missing_header")
 
-	// 9) 死哨兵复活：时钟推进 16s（哨兵失活 15s 阈值外）后同坐标再注册 →
-	//    无活哨兵命中 → 201（upsert 复活同 id——B3-T2 kill 重启语义）+ 行数仍 1
-	//    （按 watch-a 坐标计——ghost 子用例的隐式注册已给全表多落一行）。
+	// 9) 死哨兵换代（M-67 甲案改述）：时钟推进 16s（哨兵失活 15s 阈值外）后同
+	//    坐标再注册 → 无活哨兵命中 → 201（TakeoverSentinel 死行换代——补挂者
+	//    恒得新 id，死行不继承；原 B3-T2「upsert 复活同 id」语义已随甲案退役）
+	//    + 行数仍 1（按 watch-a 坐标计——ghost 子用例的隐式注册已给全表多落一行）。
 	injectFixedClock(t, sentinelT2)
 	rr = doReqWithHeaders(t, h, http.MethodPost, "/api/v1/sentinels", nil, executorHeads())
 	if rr.Code != http.StatusCreated {
-		t.Fatalf("死哨兵复活注册 status = %d，期望 201（body: %s）", rr.Code, rr.Body.String())
+		t.Fatalf("死哨兵换代注册 status = %d，期望 201（body: %s）", rr.Code, rr.Body.String())
 	}
-	if got, ok := dataOf(t, rr)["sentinel_id"].(float64); !ok || int64(got) != int64(firstID) {
-		t.Errorf("复活注册 sentinel_id = %v，期望复用同 id %d（upsert）", got, int64(firstID))
+	replacedID, _ := dataOf(t, rr)["sentinel_id"].(float64)
+	if int64(replacedID) == int64(firstID) {
+		t.Errorf("换代注册 sentinel_id = %v，期望新 id ≠ 旧 id %d（死行不继承——M-67 甲案）", replacedID, int64(firstID))
 	}
 	var watchACnt int
 	if err := st.DB.QueryRow(`SELECT COUNT(*) FROM sentinels se JOIN sessions s ON s.id = se.session_id WHERE s.name = 'watch-a'`).Scan(&watchACnt); err != nil {
 		t.Fatalf("统计 watch-a 哨兵失败: %v", err)
 	}
 	if watchACnt != 1 {
-		t.Errorf("复活注册后 watch-a 坐标哨兵行数 = %d，期望仍 1", watchACnt)
+		t.Errorf("换代注册后 watch-a 坐标哨兵行数 = %d，期望仍 1", watchACnt)
 	}
+	// 换代后旧 id poll 必 404（甲案归属协议：原进程重连后旧 id 续 poll 照常 200
+	// 的同 id 并存链封掉）。
+	rr = pollSentinelViaAPI(t, h, int64(firstID), "executor")
+	wantErrBody(t, rr, http.StatusNotFound, "sentinel_not_found")
 }
 
 // TestPollPingAndHeartbeat §2.2 #15 T3 三合一（双续期断言）：poll 后 sentinels.last_ping_at
@@ -751,19 +757,24 @@ func TestSentinelRegisterForceTakeover(t *testing.T) {
 		t.Fatalf("新 id poll status = %d，期望 200（body: %s）", rr.Code, rr.Body.String())
 	}
 
-	// 死行 force → 既有注册路径（upsert 复活同 id）：时钟推到 t1+16s（>15s 阈值），
-	// FindAliveSentinel 未命中 → force no-op 走 RegisterSentinel。
+	// 死行 force → 换代新 id（M-67 甲案改述）：时钟推到 t1+16s（>15s 阈值），
+	// FindAliveSentinel 未命中 → 无活哨兵分支不分 force 与否一体走
+	// TakeoverSentinel 换代——原「force no-op 走 RegisterSentinel 复活同 id」
+	// 语义已退役（死行 force 与非 force 同为换代）。
 	injectFixedClock(t, "2026-10-02T13:00:21Z")
 	rr = doReqWithHeaders(t, h, http.MethodPost, "/api/v1/sentinels", forceBody, executorHeads())
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("死行 force 注册 status = %d，期望 201（body: %s）", rr.Code, rr.Body.String())
 	}
-	if got := int64(dataOf(t, rr)["sentinel_id"].(float64)); got != newID {
-		t.Errorf("死行 force sentinel_id = %d，期望复活同 id %d（既有注册路径不变）", got, newID)
+	takeover2ID := int64(dataOf(t, rr)["sentinel_id"].(float64))
+	if takeover2ID <= 0 || takeover2ID == newID {
+		t.Errorf("死行 force sentinel_id = %d，期望新 id（≠旧 id %d——死行换代不分 force 与否）", takeover2ID, newID)
 	}
 
-	// 无行 force → 普通注册 201：先注销再 force 注册。
-	rr = doReqWithHeaders(t, h, http.MethodDelete, "/api/v1/sentinels/"+fID(newID), nil, executorHeads())
+	// 无行 force → 普通注册 201：先注销再 force 注册（M-67 A2 码批提示：注销用
+	// 换代后新返回 id takeover2ID——死行 force 段的 newID 行已被换代删除，持
+	// 旧 id 注销会误吃 404）。
+	rr = doReqWithHeaders(t, h, http.MethodDelete, "/api/v1/sentinels/"+fID(takeover2ID), nil, executorHeads())
 	if rr.Code != http.StatusOK {
 		t.Fatalf("注销 status = %d，期望 200", rr.Code)
 	}

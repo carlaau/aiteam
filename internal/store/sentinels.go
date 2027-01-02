@@ -42,8 +42,10 @@ type Sentinel struct {
 // registerSentinelSQL 注册哨兵单语句（1 条往返）：
 // INSERT...SELECT 自 sessions 带出 project_id（免前置查询；session 不存在时 SELECT 空集
 // → INSERT 0 行 → RETURNING 无行 → sql.ErrNoRows，调用方映射防御错误）；
-// ON CONFLICT(session_id,column_id,role) DO UPDATE 刷新 started_at/last_ping_at（B3-T2
-// upsert 口径：kill 重启即复活返回同 id、行数不增、无 409 分支——与 sessions upsert 同型）。
+// ON CONFLICT(session_id,column_id,role) DO UPDATE 刷新 started_at/last_ping_at。
+// M-67 甲案后生产注册路径已切流 TakeoverSentinel（死行换代不继承旧 id），本语句的
+// upsert 复用分支不再有生产消费面——保留原因见 RegisterSentinel 注（测试夹具专用，
+// base.md §3.3 显式登记）。
 // SELECT 必须带 WHERE：SQLite 官方文档要求，规避 INSERT...SELECT...ON CONFLICT 中 ON 关键字
 // 的解析歧义（join ON vs upsert ON CONFLICT）。
 const registerSentinelSQL = `
@@ -56,10 +58,17 @@ ON CONFLICT(session_id, column_id, role) DO UPDATE SET
   hostname = excluded.hostname
 RETURNING id`
 
-// RegisterSentinel 注册哨兵（§2.2 #14 数据面）：sessionID=所属会话，columnID+role=监控的
-// 目标信箱；now=服务端注入时钟，首插同时写 started_at 与 last_ping_at。
-// 同 (session,column,role) 重复注册：复用既有行返回同 id，started_at/last_ping_at 双双刷新
-// 为本次 now（B3-T2 裁定口径），行数不增。
+// RegisterSentinel upsert 注册哨兵（原 B3-T2 数据面）。M-67 甲案登记注记（沿
+// PingSentinel 复核钩子注记先例，base.md §3.3「保留须显式记录原因」）：生产
+// 调用面已清零（原唯一生产调用点 handler_sentinels.go「无活哨兵」分支已切流
+// TakeoverSentinel 死行换代——死行不继承旧 id，upsert「复活同 id」语义退役）；
+// 本函数保留为**测试夹具专用**（store/sentinels_test.go、sentinels_identity_test.go、
+// sentinel_evidence_test.go:225/:312/:320/:351/:382 以本函数落夹具行）——夹具面
+// 需要「同坐标重复落行得同 id」的确定性形态，且 upsert 分支自身仍有 store 层
+// 单测锁行为。若后续夹具面亦切流，随清退批删（base.md §4.8 死代码纪律）。
+// sessionID=所属会话，columnID+role=监控的目标信箱；now=服务端注入时钟，首插同时
+// 写 started_at 与 last_ping_at。同 (session,column,role) 重复注册：复用既有行
+// 返回同 id，started_at/last_ping_at 双双刷新为本次 now（B3-T2 裁定口径），行数不增。
 // 签名说明：不含 interval——sentinels 表（B0 冻结 DDL）无 interval 列不落库；interval 相容
 // 校验（B3-T4：3×interval ≤ sentinel_timeout 否则 400）属 handler 层职责。
 // session 不存在（正常路径由 B1 中间件前置 upsert 保证不发生）→ 防御性错误（包装
@@ -349,7 +358,8 @@ INSERT INTO sentinels (session_id, project_id, column_id, role, started_at, last
 SELECT ?, s.project_id, ?, ?, ?, ?, ?, ? FROM sessions s WHERE s.id = ?
 RETURNING id`
 
-// TakeoverSentinel --force 显式接管（b8-W2 #14 force 分流数据面）：同事务 DELETE
+// TakeoverSentinel 接管/换代注册（b8-W2 --force 接管分流数据面；M-67 甲案起
+// 兼任「无活哨兵」分支的死行换代数据面——两分支一体走删旧插新）：同事务 DELETE
 // 同坐标旧行 + INSERT 新行——新 id 由 AUTOINCREMENT 产出不复用旧值，旧哨兵进程
 // 下次 poll 0 行命中 → ErrSentinelNotFound → 404 sentinel_not_found 自然退出，
 // 一格一哨单例恢复。无旧行坐标（含并发窗口被先行注销）= DELETE 0 行照常插入

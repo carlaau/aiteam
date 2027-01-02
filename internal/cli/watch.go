@@ -46,17 +46,18 @@ type watchHit struct {
 // watchDeps runWatch 循环依赖集：poll/del/sleep/now/runHook 全函数注入——纯逻辑
 // 零真实 sleep、零墙钟、零真实子进程，测试注入桩记录调用并编排每轮行为。
 type watchDeps struct {
-	poll     func(ctx context.Context) ([]watchHit, error)                 // 一轮命中探测（注册后的 #15）
-	del      func(ctx context.Context) error                               // 注销哨兵（#16）
-	sleep    func(ctx context.Context, d time.Duration) error              // 空轮间隔；ctx 取消时返回非 nil
-	now      func() time.Time                                              // 注入时钟（--max-wait 判定）
-	interval time.Duration                                                 // 空轮睡间隔（生效值=服务端回显 interval_sec）
-	maxWait  time.Duration                                                 // 总等待上限（0=无限等）
-	asJSON   bool                                                          // --json：命中输出 JSON 摘要
-	out      io.Writer                                                     // 命中输出面（生产=os.Stdout）
-	onHit    string                                                        // b8-W1 --on-hit 命令行（空串=零钩子零开销）
-	runHook  func(ctx context.Context, cmdLine string, env []string) error // b8-W1 钩子执行器（默认 watchHookRunner；测试桩零真实子进程）
-	errOut   io.Writer                                                     // b8-W1 钩子提示/透传面（生产=os.Stderr）
+	poll       func(ctx context.Context) ([]watchHit, error)                 // 一轮命中探测（注册后的 #15）
+	del        func(ctx context.Context) error                               // 注销哨兵（#16）
+	sleep      func(ctx context.Context, d time.Duration) error              // 空轮间隔；ctx 取消时返回非 nil
+	now        func() time.Time                                              // 注入时钟（--max-wait 判定）
+	interval   time.Duration                                                 // 空轮睡间隔（生效值=服务端回显 interval_sec）
+	maxWait    time.Duration                                                 // 总等待上限（0=无限等）
+	healWindow time.Duration                                                 // M-67：serve 断线自愈窗（0=缺省 watchHealWindow；断线期重连上限，详 watch_reconnect.go）
+	asJSON     bool                                                          // --json：命中输出 JSON 摘要
+	out        io.Writer                                                     // 命中输出面（生产=os.Stdout）
+	onHit      string                                                        // b8-W1 --on-hit 命令行（空串=零钩子零开销）
+	runHook    func(ctx context.Context, cmdLine string, env []string) error // b8-W1 钩子执行器（默认 watchHookRunner；测试桩零真实子进程）
+	errOut     io.Writer                                                     // b8-W1 钩子提示/透传面（生产=os.Stderr）
 }
 
 // errWatchHookTimeout 钩子超时强杀标记错误（b8-W1）：watchHookRunner 的分类面——
@@ -75,10 +76,16 @@ var errWatchHookTimeout = errors.New("hook timeout killed")
 //   - --max-wait 到时（注入时钟判定总等待 ≥max-wait）→ 收尾退 6；
 //   - ctx 取消（SIGINT/SIGTERM 经命令壳 signal.Notify→cancel 注入）→ 收尾退 6；
 //   - poll 出错且 ctx 已取消 → 收尾路径（取消期的 HTTP 错误是收尾信号的面影，
-//     不是网络故障）；poll 出错且 ctx 完好 → fail 透传（不可达退 3 / 404
-//     sentinel_not_found 等服务端拒绝退 4）。
+//     不是网络故障）；poll 出错且 ctx 完好 → M-67 错误分类矩阵（watch_reconnect.go）：
+//     404 sentinel_not_found 带 holder=退位态 → 退 4 禁重试（M-53 防死循环）；
+//     Unreachable 族/APIError 5xx → 判定次序 ctx→maxWait→重连（到点即退 6 不
+//     再发请求；未到点进重连循环——自愈窗内退避重试，恢复=零语义退出继续侦听，
+//     窗耗尽=exit 7 自证退出）；
+//     其余（4xx/3xx/未知错误/2xx 非 JSON）→ fail 透传照旧（退 4/4/1/1）。
 //
 // 收尾路径（B3-T3）：尽力 DELETE 后退 6（finish——独立 ctx，见其注）。
+// M-67 新增终局：重连窗耗尽 → 先落 exit 7 文案、再 finish → 退 7（runWatchReconnect
+// 直返不经 mapExitCode——7 是循环态专属码，错误域零新增）。
 func runWatch(ctx context.Context, d watchDeps) int {
 	start := d.now()
 	for {
@@ -95,12 +102,14 @@ func runWatch(ctx context.Context, d watchDeps) int {
 			// poll 404 退位自诊断特判（v0.4.2 M-41）：双 --force 并发顶替后先发
 			// 实例的 poll 必得 404 sentinel_not_found——服务端错误体 additive 附带
 			// 现任持有者诊断（T1），client 层透传至 APIError.Holder（Error() 文本
-			// 零变化）。带 holder 时 stderr 打退位文案（现持有者+ping 年龄+--force
-			// 单窗单发纪律；文案=任务书 seq=752 原文逐字），与接管失败可区分；
-			// 无 holder（旧服务端或同坐标无活哨兵）/其余错误码/不可达 → 回落既有
-			// fail(err) 透传零变化。退出码维持 4（mapExitCode 对 APIError 的既有
-			// 映射，错误域零新增）。文案写 errOut 不直呼 os.Stderr——runWatch 纯
-			// 逻辑测试面可观测（runHitHook 同款兜底惯例）。
+			// 零变化）。带 holder 时 stderr 打退位文案（现持有者+ping 年龄），与
+			// 接管失败可区分；无 holder（旧服务端或同坐标无活哨兵）/其余错误码/
+			// 不可达 → 回落既有 fail(err) 透传零变化。退出码维持 4（mapExitCode
+			// 对 APIError 的既有映射，错误域零新增）。文案写 errOut 不直呼
+			// os.Stderr——runWatch 纯逻辑测试面可观测（runHitHook 同款兜底惯例）。
+			// M-67 尾句改述（B4 随批解冻）：v0.6.2 甲案起退位成因=「force 接管
+			// 或死行换代」双态，原「--force 纪律=单窗单发」尾句在非 force 换代
+			// 场景误导（watch_test.go 逐字冻结锚同步改述）。
 			var apiErr *client.APIError
 			if errors.As(err, &apiErr) &&
 				apiErr.StatusCode == http.StatusNotFound &&
@@ -119,8 +128,22 @@ func runWatch(ctx context.Context, d watchDeps) int {
 				if age < 0 {
 					age = 0
 				}
-				fmt.Fprintf(w, "哨兵已被后续挂载顶替（现持有者=%s，最后 ping %ds 前）——本进程退位；--force 纪律=单窗单发（重试/双窗/宿主任务重启再挂会互相顶替）\n", apiErr.Holder.Session, age)
+				fmt.Fprintf(w, "哨兵已被后续挂载顶替（现持有者=%s，最后 ping %ds 前）——本进程退位，已让位给后继哨兵（force 接管或死行换代）\n", apiErr.Holder.Session, age)
 				return mapExitCode(apiErr)
+			}
+			// M-67 断线自动重连自愈：可重连类（Unreachable 族/5xx）→ 判定次序
+			// ctx→maxWait→重连（poll 返回后先判 maxWait 再进重连，防多进一轮；
+			// 到点即退 6 不再发请求）——重连循环全语义见 watch_reconnect.go。
+			if pollReconnectable(err) {
+				if d.maxWait > 0 && d.now().Sub(start) >= d.maxWait {
+					d.finish(ctx)
+					return 6
+				}
+				code, resumed := runWatchReconnect(ctx, d, start)
+				if resumed {
+					continue // 窗内恢复：零语义退出继续侦听（stdout 输出面零污染）
+				}
+				return code // 重连态终局：6（取消/到点）/7（窗耗尽）/4（恢复后 404 退位）
 			}
 			return fail(err)
 		}
@@ -355,6 +378,13 @@ func runWatchCmd(ctx context.Context, args []string, serverOverride string, sigC
 	if proceed, exit := parseFlags(fs, args); !proceed {
 		return exit
 	}
+	// M-67 自愈窗 env 通道（A4 四规则见 watch_reconnect.go）：非法值按用法错退 2
+	// （教学句点名变量名），fail-fast 先于注册请求——注册期不走自愈窗（P2-5 不采，
+	// 既有 fail-fast 语义保留：serve 都不可达时注册失败即退 3，不进重连）。
+	healWindow, err := resolveWatchHealWindow()
+	if err != nil {
+		return fail(err)
+	}
 	// M-60 T5：env 窗凭据通道三态解析（口径见 identity_env.go）。
 	ident, hostID, err := resolveIdentityEnv(id)
 	if err != nil {
@@ -503,6 +533,8 @@ func runWatchCmd(ctx context.Context, args []string, serverOverride string, sigC
 		asJSON:   asJSON,
 		out:      os.Stdout,
 		errOut:   os.Stderr,
+		// M-67：自愈窗生效值（env 非空覆盖包级变量，缺省 10m——watch_reconnect.go）。
+		healWindow: healWindow,
 	}
 	// --on-hit 缺省空串=零钩子零开销（不装执行器；runHitHook 空串短路同防线）。
 	// errOut 单点决策（质量审查修 3）：runner 提示/透传面与 deps 提示面同源，

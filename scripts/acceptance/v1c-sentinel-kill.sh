@@ -21,10 +21,12 @@
 #       status.go statusSentinelCell §4.2）→ 断言器自证演练 a：dead 语境喂
 #       alive 期望，同一断言器必须 FAIL（区分力防恒真假绿）
 #   [5] 断言器自证演练 b（复活对照三态闭环，此刻值守箱仍零消息——twin 空转
-#       前提，故先于 [6] 补发执行）：对照 watch 同坐标注册 → 死行 upsert 复活
-#       （B3-T2 kill 重启即复活同 id）→ status 断言回 sentinel=alive（证 [4] 的
-#       dead* 非恒 dead 假判定）→ --max-wait 到时先 DELETE 再退 6（退出码断言）
-#       → sentinel=none（alive/dead/none 三态全观测闭环）
+#       前提，故先于 [6] 补发执行）：对照 watch 同坐标注册 → 死行换代接管
+#       （M-67 甲案：TakeoverSentinel 删旧插新得新 id，原 upsert 复活同 id 语义
+#       退役——本脚本断言只看 sentinel=alive/none 行为面，甲案下仍全过）→
+#       status 断言回 sentinel=alive（证 [4] 的 dead* 非恒 dead 假判定）→
+#       --max-wait 到时先 DELETE 再退 6（退出码断言）→ sentinel=none
+#       （alive/dead/none 三态全观测闭环）
 #   [6] kill 后补发（消费者箱 N_POST=2 条+值守箱 1 条）→ poll --limit 0 全量
 #       拉取断言消息零丢失（含 kill 前后新发）：消费者箱 kill 前预发+kill 后补发
 #       seq 全在（主判据——消息在服务端库 watch 只是消费者，kill 不丢数据）+
@@ -228,7 +230,8 @@ fi
 # =============================================================================
 echo "==> [5/6] 断言器自证演练 b（复活对照三态闭环；此刻值守箱仍零消息=twin 空转前提）"
 # 同坐标（column+role）哨兵：主 watch 死行（>15s）→ FindAliveSentinel 无活哨兵 →
-# RegisterSentinel upsert 复活同 id（B3-T2）→ last_ping_at 刷新 → alive。
+# TakeoverSentinel 死行换代新 id（M-67 甲案；断言只看 sentinel=alive 行为面不变）→
+# last_ping_at 刷新 → alive。
 "$AIT_BIN" watch --server "$AIT_URL" --project "$PROJ" --column "$COL" \
   --session "$WATCH_SESSION" --role "$WATCH_ROLE" --max-wait 4s > "$TWIN_OUT" 2>&1 &
 V1C_TWIN_PID=$!

@@ -95,11 +95,15 @@ type sentinelRegisterBody struct {
 //
 // 注册幂等（信箱#12）：同 (column,role,session) 已有活哨兵 → 200 返回既有 sentinel_id
 // （零写：不刷新时间列）+ holder 持有者诊断（b8-W2①）；force=true（b8-W2②）→ 同
-// 事务旧删新插接管 → 201 新 id；无活哨兵（含无行/死行）→ RegisterSentinel upsert →
-// 201（新插或复活——B3-T2 kill 重启即复活同 id；force 在此分支 no-op——既有注册
-// 路径不变）。实现选择=注册前查活哨兵（FindAliveSentinel）而非改 upsert 返回形态：
-// 幂等命中零写语义（不刷 started_at/last_ping_at）只有前置查才能表达，且 store
-// upsert 的「命中即刷新」契约（B3-T2）原样保留给复活路径。
+// 事务旧删新插接管 → 201 新 id；无活哨兵（含无行/死行）→ TakeoverSentinel 换代
+// 插入 → 201（M-67 甲案：死行不继承——补挂者恒得新 id，原进程重连后旧 id poll
+// 必 404 → 退 4 让位，双进程共用一行的同 id 并存链封掉；force 与非 force 在本分支
+// 一体换代，原「force no-op 走 RegisterSentinel upsert 复活同 id」语义退役——B3-T2
+// kill 重启复活同 id 语义随之退役，换代后原进程自会 404 让位，一格一哨恢复不依赖
+// id 复用）。实现选择=注册前查活哨兵（FindAliveSentinel）而非改 upsert 返回形态：
+// 幂等命中零写语义（不刷 started_at/last_ping_at）只有前置查才能表达；死行换代与
+// 活行 force 接管共用 TakeoverSentinel（删旧插新单事务——活行死行一体，无旧行等价
+// 普通插入，行为分化归 FindAliveSentinel 判定面）。
 //
 // 错误面：401 auth_required（Session 头缺失/三元组查无）/ 404 column_not_found /
 // 400 bad_json / 400 param_invalid。审计面无（契约未列哨兵注册审计）。
@@ -225,9 +229,14 @@ func (s *Server) handleSentinelRegister(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// 无活哨兵 → upsert 注册（新插或死哨兵复活，同 id，时间列刷新——B3-T2）→ 201。
-	// 身份两列随注册落行（W-A T1——upsert 复活路径随本次注册值刷新）。
-	id, err := s.st.RegisterSentinel(loc.SessionID, columnID, role, now, regPid, body.Hostname)
+	// 无活哨兵 → TakeoverSentinel 换代注册（M-67 甲案：同坐标旧行〔活行死行一体〕
+	// 删除+新行插入——补挂者恒得新 id；无旧行等价普通插入。原 RegisterSentinel
+	// upsert「死行复活同 id」语义退役：重连窗内原哨兵行 dead 对 keeper/AI 补挂者
+	// 视同不在岗，非 force 补挂即换代，原进程重连后旧 id poll 404 → 退 4 让位——
+	// 双进程共用一行、首铃落点看轮询相位、窗耗尽 del 打掉共用行殃及补挂者的
+	// 同 id 并存链结构性消失）。身份两列随注册落行（W-A T1——换代插入路径带
+	// 本次注册值）。
+	id, err := s.st.TakeoverSentinel(loc.SessionID, columnID, role, now, regPid, body.Hostname)
 	if err != nil {
 		types.WriteError(w, http.StatusInternalServerError, codeInternalError, "服务内部错误")
 		return

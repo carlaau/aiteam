@@ -53,10 +53,14 @@ func startTokenEnabledServer(t *testing.T, token string) string {
 // env 影响，但无 token 用例的期望前提是「查找链全空」——防测试机外部
 // AITEAM_TOKEN/AITEAM_SERVER 污染（t.Setenv 结束自动恢复）。cli.json 两级指向
 // 本包测试 CWD（internal/cli/.aiteam/ 与 ~/.aiteam/），仓库内无该文件，不设防。
+// M-67（A4 规则③）增此一键：自愈窗 env AITEAM_WATCH_HEAL_WINDOW 同清——单测改
+// 包级变量 watchHealWindow 时外部 env 残留会盖掉包级变量（env 非空恒覆盖），
+// 退避序列断言随机变红。
 func clearLookupChainEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv(client.EnvServer, "")
 	t.Setenv(client.EnvToken, "")
+	t.Setenv(envWatchHealWindow, "")
 }
 
 // TestMapExitCode 退出码矩阵锚定（§4.7）：用法=2 / 不可达=3 / 服务端拒绝=4

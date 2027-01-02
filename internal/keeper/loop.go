@@ -429,8 +429,16 @@ func (l *Loop) dropInFlight(key string) {
 //   - 退 0 且 stdout 能解析为命中 JSON → 重复命中退避（事件序号 ≤ 该坐标已登记
 //     最大事件序号=无新消息，等下轮 tick）或交 handler（T4）
 //   - 退 0 且 stdout 非 JSON → 200 横幅（同坐标已有活哨兵）→本轮不持有，等下轮
-//   - 退 4 且 stderr 含「现持有者」→值守中被 --force 顶替 →退让不反击记日志
-//   - 退 4 其余=注册失败（连接/认证类）；退 3/2/1/6 等=其余形态记日志等下轮 tick
+//   - 退 4 且 stderr 含「现持有者」→值守中被后继顶替（force 接管或 M-67 甲案
+//     死行换代）→退让不反击记日志（B4 改述：非 force 换代同走本分支）
+//   - 退 4 其余=注册被拒，或值守中哨兵行已不存在（B4 中性改述——原「注册失败
+//     （服务端拒绝）」在甲案死行换代形态下标签不准）；退 3/2/1/6 等=其余形态
+//     记日志等下轮 tick
+//   - 退 5=活哨兵在岗退让（M-53）→零重挂零反击（防退让→秒退→再通知死循环）
+//   - 退 7=serve 断线自愈窗耗尽自证退出（M-67 T2c）→Warn 留痕（exit_code+
+//     stderr 片段+等下轮 tick 重挂指引）；不即时补挂，等下轮 tick 对无活哨兵
+//     坐标自然重挂（对家主形态：管辖态子哨兵断线超窗自愈闭环——与 exit 5 退让
+//     的「不重挂」分界：7 后哨兵行不在岗，tick 判死即补）
 //   - 任何非新事件结束不即时补挂，等下轮 tick（tick 间隔即天然退避）
 //
 // v0.6-M63 W-A T4 补 exit 5 观测分支（防退让静默——M-53 退让语义零变化红线：
@@ -496,13 +504,25 @@ func (l *Loop) classifyWatchExit(t KeeperTarget, code int, waitErr error, stdout
 		// 只记日志（顶替者已接管，后续 tick 活性查询见活行自然零 spawn），零重挂
 		// 零反击——重挂即死循环（退让→秒退→再通知）纪律的 keeper 侧同源遵守。
 		l.logger.Info("watch 退让退出（exit 5=活哨兵在岗零动作勿重挂）——不重挂，等下轮 tick", fields()...)
+	case code == 7:
+		// M-67 T2c：自愈窗耗尽自证退出——子哨兵对 serve 断线重试满窗（默认 10m）
+		// 后先落 stderr 语义句再尽力注销、退 7（watch_reconnect.go）；keeper 侧
+		// 只记日志不即时补挂（任何非新事件结束等下轮 tick——tick 间隔即天然
+		// 退避），下轮 tick 对该无活哨兵坐标值守型 spawn 自然重挂。stderr 片段
+		// 留痕供运维册「代挂哨兵退出码→keeper 动作」表对照排障。
+		l.logger.Warn("watch 自愈窗耗尽自证退出（exit 7=serve 断线超窗）——等下轮 tick 重挂",
+			fields("stderr", truncateDiag(stderr))...)
 	case code == 4 && strings.Contains(stderr, "现持有者"):
-		// 退让不反击：顶替者（AI 窗或另一实例）已接管，keeper 零重挂动作——
-		// 后续 tick 活性查询见活行自然零 spawn（顶替者消亡后自动补回，R3.4）。
-		l.logger.Warn("watch 值守中被 --force 顶替（现持有者见子进程 stderr）——退让不反击，等下轮 tick",
+		// 退让不反击：后继（AI 窗 --force 接管或 M-67 甲案死行换代——重连窗内
+		// 行 dead 对 keeper 视同不在岗，非 force 补挂即换代）已接管，keeper 零
+		// 重挂动作——后续 tick 活性查询见活行自然零 spawn（顶替者消亡后自动补
+		// 回，R3.4）。
+		l.logger.Warn("watch 值守中被后继顶替（force 接管或死行换代；现持有者见子进程 stderr）——退让不反击，等下轮 tick",
 			fields("stderr", truncateDiag(stderr))...)
 	case code == 4:
-		l.logger.Warn("watch 注册失败（服务端拒绝）——等下轮 tick",
+		// B4 中性改述：原「注册失败（服务端拒绝）」标签在甲案死行换代形态下
+		// 不准——本分支现承载注册被拒与值守中哨兵行已不存在（裸 404）两态。
+		l.logger.Warn("watch 注册被拒，或值守中哨兵行已不存在——等下轮 tick",
 			fields("stderr", truncateDiag(stderr))...)
 	case code < 0:
 		l.logger.Error("watch 子进程异常退出（非退出码形态）——等下轮 tick",

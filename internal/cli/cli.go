@@ -179,7 +179,11 @@ func buildClient(id identityFlags, ident client.Identity, serverOverride string)
 
 // mapExitCode 错误 → 退出码映射（§4.7）：用法错误=2（ErrUsage）；服务不可达=3
 // （client.UnreachableError，errors.As 判定）；服务端拒绝=4（client.APIError）；
-// 其余未知内部错误兜底=1。
+// 其余未知内部错误兜底=1。M-67 新增码 7（watch 自愈窗耗尽自证退出）不经本映射——
+// runWatch 重连循环窗耗尽分支直返（watch_reconnect.go runWatchReconnect；7 是
+// 循环态专属码非错误映射域，错误域零新增）。语义表：0=命中／2=用法／3=服务不可达
+// （单次命令面）／4=API 错误与被后继顶替退位／5=活哨兵退让（M-53）／6=ctx 取消
+// 与 maxWait 到点／7=自愈窗耗尽（M-67）。
 func mapExitCode(err error) int {
 	switch {
 	case errors.Is(err, ErrUsage):
